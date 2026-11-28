@@ -43,4 +43,5 @@ COUNTERS = {
     "capped": "BlockedAttemptCap",
     "reaped_in_progress": "ReapedCallLeases",
     "reaped_queued": "ReapedQueueLeases",
+    "log_redactions": "LogRedactions",
 }

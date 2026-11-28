@@ -7,9 +7,12 @@ string comparison matches time order.
 
 State machine for a borrower row (see REPORT.md):
 
-    pending --claim_due--> queued --begin_dial--> in_progress --finish_dial--> pending | done
+    pending --claim_due--> queued --begin_dial--> in_progress --finish_dial--> pending | done | review
        ^                     |                       |
-       +---- lease expiry ---+------ lease expiry ---+   (reap_expired, outcome unknown)
+       +---- lease expiry ---+                       +--- lease expiry (reap_expired) ---> review
+
+    review: the call's outcome is unknown and it may have connected; held until a late
+    completion or CDR reconciliation settles it, never claimed for a redial.
 
 Every transition out of `queued`/`in_progress` is conditional on the row's
 `claim_seq` (a fencing token) so a stale queue delivery, a second scheduler
@@ -46,14 +49,14 @@ CREATE TABLE borrowers (
     name            TEXT NOT NULL,
     phone           TEXT NOT NULL,
     amount_due      INTEGER NOT NULL,
-    status          TEXT NOT NULL DEFAULT 'pending',   -- pending | queued | in_progress | done
+    status          TEXT NOT NULL DEFAULT 'pending',   -- pending | queued | in_progress | review | done
     attempts        INTEGER NOT NULL DEFAULT 0,
     next_attempt_at TEXT NOT NULL,
     last_outcome    TEXT,
     claim_seq       INTEGER NOT NULL DEFAULT 0,        -- fencing token, bumped on every claim/reap
     lease_until     TEXT
 );
-CREATE INDEX borrowers_due ON borrowers (status, next_attempt_at, id);
+CREATE INDEX borrowers_due ON borrowers (lender_id, status, next_attempt_at, id);
 CREATE TABLE call_attempts (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     borrower_id INTEGER NOT NULL,
@@ -76,6 +79,12 @@ CREATE TABLE trunk_state (
 """
 
 UNKNOWN_OUTCOMES = {"timeout_unknown", "error_unknown", "lease_expired_unknown"}
+# The call may have connected and the pacer lost the result (its owner died or the vendor call
+# failed in an unexpected way), so the vendor may hold a PTP or refusal we never saw. These rows go
+# to 'review' and are never redialled blindly: a late completion from the old owner settles them
+# (finish_dial), otherwise CDR reconciliation must (a job this repo does not build). A plain dial
+# timeout stays retryable unless cfg.quarantine_timeouts is set (see REPORT.md, risks).
+QUARANTINED_OUTCOMES = {"error_unknown", "lease_expired_unknown"}
 
 
 def _ts(dt: datetime) -> str:
@@ -151,38 +160,41 @@ class Store:
     def counts(self) -> dict:
         return {r[0]: r[1] for r in self.db.execute("SELECT status, count(*) FROM borrowers GROUP BY status")}
 
-    async def due_backlog(self, now: datetime) -> int:
-        """Pending rows already due (the stall alarm compares this with dials started)."""
+    async def due_backlog(self, now: datetime, cfg) -> int:
+        """Claimable rows already due: the stall alarm compares this with dials started."""
         await self._rt()
-        return self.db.execute("SELECT count(*) FROM borrowers WHERE status = 'pending' AND next_attempt_at <= ?",
-                               (_ts(now),)).fetchone()[0]
+        return self.db.execute(
+            "SELECT count(*) FROM borrowers WHERE lender_id = ? AND status = 'pending' AND next_attempt_at <= ?"
+            " AND attempts < ?", (cfg.lender_id, _ts(now), cfg.max_attempts_per_day)).fetchone()[0]
 
     # ---- scheduler: atomic claim ----------------------------------------
     async def claim_due(self, now: datetime, cfg) -> List[Tuple[int, int]]:
         """Claim due rows for the queue. Returns [(borrower_id, claim_seq)].
 
-        Only `pending` rows that are due and under the attempt cap are claimed,
-        and the global backlog of `queued` rows is capped at the watermark, so
-        any number of scheduler replicas together keep the queue bounded and
-        never enqueue the same borrower twice.
+        Only this lender's `pending` rows that are due and under the attempt cap
+        are claimed, and the lender's backlog of `queued` rows is capped at the
+        watermark, so any number of scheduler replicas together keep the queue
+        bounded and never enqueue the same borrower twice.
         """
         await self._rt()
-        queued = self.db.execute("SELECT count(*) FROM borrowers WHERE status = 'queued'").fetchone()[0]
+        now = max(now, self.clock.now())      # transaction time, as in begin_dial
+        queued = self.db.execute("SELECT count(*) FROM borrowers WHERE lender_id = ? AND status = 'queued'",
+                                 (cfg.lender_id,)).fetchone()[0]
         limit = min(cfg.batch_size, cfg.queue_high_watermark - queued)
         if limit <= 0:
             return []
         lease = _ts(now + timedelta(seconds=cfg.queued_lease_s))
         ids = [r[0] for r in self.db.execute(
-            "SELECT id FROM borrowers WHERE status = 'pending' AND next_attempt_at <= ?"
+            "SELECT id FROM borrowers WHERE lender_id = ? AND status = 'pending' AND next_attempt_at <= ?"
             " AND attempts < ? ORDER BY next_attempt_at, id LIMIT ?",
-            (_ts(now), cfg.max_attempts_per_day, limit),
+            (cfg.lender_id, _ts(now), cfg.max_attempts_per_day, limit),
         )]
         claimed = []
         for bid in ids:
             cur = self.db.execute(
                 "UPDATE borrowers SET status = 'queued', claim_seq = claim_seq + 1, lease_until = ?"
-                " WHERE id = ? AND status = 'pending'",
-                (lease, bid),
+                " WHERE id = ? AND lender_id = ? AND status = 'pending'",
+                (lease, bid, cfg.lender_id),
             )
             if cur.rowcount == 1:
                 seq = self.db.execute("SELECT claim_seq FROM borrowers WHERE id = ?", (bid,)).fetchone()[0]
@@ -199,10 +211,12 @@ class Store:
         # A caller's timestamp can only move the decision time forward (tests drive time that way).
         now = max(now, self.clock.now())
         row = self.db.execute(
-            "SELECT status, claim_seq, attempts, phone FROM borrowers WHERE id = ?", (borrower_id,)
+            "SELECT lender_id, status, claim_seq, attempts, phone FROM borrowers WHERE id = ?", (borrower_id,)
         ).fetchone()
         if row is None or row["status"] != "queued" or row["claim_seq"] != claim_seq:
             return DialDecision("stale", borrower_id, claim_seq, reason=row["status"] if row else "missing")
+        if row["lender_id"] != cfg.lender_id:          # tenant boundary: never dial another lender's borrower
+            return DialDecision("stale", borrower_id, claim_seq, reason="wrong_lender")
 
         if not may_start_call(now, cfg):
             self.db.execute(
@@ -304,8 +318,20 @@ class Store:
             if outcome in TERMINAL:
                 self.db.execute(
                     "UPDATE borrowers SET status = 'done', last_outcome = ?, lease_until = NULL,"
-                    " claim_seq = claim_seq + 1 WHERE id = ? AND status IN ('pending', 'queued')",
+                    " claim_seq = claim_seq + 1 WHERE id = ? AND status IN ('pending', 'queued', 'review')",
                     (outcome, d.borrower_id))
+            elif row["status"] == "review" and outcome in RETRYABLE:
+                # The result the reaper could not wait for. Nothing claims a review row, so no
+                # newer attempt exists and this result settles it as a normal finish would have.
+                if row["attempts"] < cfg.max_attempts_per_day:
+                    self.db.execute(
+                        "UPDATE borrowers SET status = 'pending', next_attempt_at = ?, last_outcome = ?,"
+                        " claim_seq = claim_seq + 1 WHERE id = ? AND status = 'review'",
+                        (_ts(next_attempt_at(now, row["attempts"], cfg)), outcome, d.borrower_id))
+                else:
+                    self.db.execute(
+                        "UPDATE borrowers SET status = 'done', last_outcome = ?, claim_seq = claim_seq + 1"
+                        " WHERE id = ? AND status = 'review'", (outcome, d.borrower_id))
             self.db.commit()
             return False
         if outcome not in TERMINAL:
@@ -314,7 +340,13 @@ class Store:
                 (d.borrower_id, *sorted(TERMINAL))).fetchone()
             if prior is not None:          # a late terminal result from an earlier, reaped call
                 outcome = prior[0]
-        retryable = outcome in RETRYABLE or outcome in UNKNOWN_OUTCOMES
+        if outcome in QUARANTINED_OUTCOMES or (outcome == "timeout_unknown" and cfg.quarantine_timeouts):
+            self.db.execute(
+                "UPDATE borrowers SET status = 'review', last_outcome = ?, lease_until = NULL"
+                " WHERE id = ? AND claim_seq = ?", (outcome, d.borrower_id, d.claim_seq))
+            self.db.commit()
+            return True
+        retryable = outcome in RETRYABLE or outcome == "timeout_unknown"
         if outcome not in TERMINAL and retryable and row["attempts"] < cfg.max_attempts_per_day:
             self.db.execute(
                 "UPDATE borrowers SET status = 'pending', next_attempt_at = ?, last_outcome = ?, lease_until = NULL"
@@ -335,30 +367,25 @@ class Store:
         """Return rows whose owner vanished (crash, kill, stall) to the state machine.
 
         queued + expired:      nothing was dialled -> pending, same next_attempt_at.
-        in_progress + expired: outcome unknown, attempt already counted -> retry later or close.
+        in_progress + expired: the call may have connected and we lost the result -> review
+                               (attempt already counted), never redialled blindly.
         Bumping claim_seq fences out any late writer still holding the old token.
         """
         await self._rt()
         n = _ts(now)
         q = self.db.execute(
             "UPDATE borrowers SET status = 'pending', lease_until = NULL, claim_seq = claim_seq + 1"
-            " WHERE status = 'queued' AND lease_until < ?", (n,)).rowcount
+            " WHERE lender_id = ? AND status = 'queued' AND lease_until < ?", (cfg.lender_id, n)).rowcount
         rows = self.db.execute(
-            "SELECT id, attempts FROM borrowers WHERE status = 'in_progress' AND lease_until < ?", (n,)
-        ).fetchall()
+            "SELECT id FROM borrowers WHERE lender_id = ? AND status = 'in_progress' AND lease_until < ?",
+            (cfg.lender_id, n)).fetchall()
         for r in rows:
             self.db.execute(
                 "UPDATE call_attempts SET ended_at = ?, outcome = 'lease_expired_unknown'"
                 " WHERE borrower_id = ? AND ended_at IS NULL", (n, r["id"]))
-            if r["attempts"] < cfg.max_attempts_per_day:
-                self.db.execute(
-                    "UPDATE borrowers SET status = 'pending', next_attempt_at = ?, last_outcome = 'lease_expired_unknown',"
-                    " lease_until = NULL, claim_seq = claim_seq + 1 WHERE id = ?",
-                    (_ts(next_attempt_at(now, r["attempts"], cfg)), r["id"]))
-            else:
-                self.db.execute(
-                    "UPDATE borrowers SET status = 'done', last_outcome = 'lease_expired_unknown',"
-                    " lease_until = NULL, claim_seq = claim_seq + 1 WHERE id = ?", (r["id"],))
+            self.db.execute(
+                "UPDATE borrowers SET status = 'review', last_outcome = 'lease_expired_unknown',"
+                " lease_until = NULL, claim_seq = claim_seq + 1 WHERE id = ?", (r["id"],))
         self.db.commit()
         return {"queued": q, "in_progress": len(rows)}
 

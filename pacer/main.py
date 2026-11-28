@@ -32,6 +32,7 @@ from .config import PacerConfig
 from .dispatcher import Dispatcher
 from .ecs import TaskProtection
 from .health import DEFAULT_PATH as HEARTBEAT_DEFAULT
+from . import logging_utils
 from .logging_utils import setup_logging
 from .metrics import COUNTERS, emf_record
 from .scheduler import Scheduler
@@ -66,6 +67,7 @@ class Service:
         for s in self.schedulers:
             for k, v in s.metrics.items():
                 c[k] = c.get(k, 0) + v
+        c["log_redactions"] = logging_utils.redactions
         return c
 
     def heartbeat(self) -> dict:
@@ -91,7 +93,7 @@ class Service:
         m["FreeSlots"] = (float(self.dispatcher.slots.free), "Count")
         m["LocalQueueDepth"] = (float(self.queue.qsize()), "Count")
         now = self.clock.now()
-        m["DueBacklog"] = (float(await self.store.due_backlog(now)), "Count")
+        m["DueBacklog"] = (float(await self.store.due_backlog(now, self.cfg)), "Count")
         m["CallingWindowOpen"] = (1.0 if may_start_call(now, self.cfg) else 0.0, "None")   # scopes the stall alarm
         return emf_record({"Service": "pacer", "Trunk": self.cfg.trunk_id}, m)
 

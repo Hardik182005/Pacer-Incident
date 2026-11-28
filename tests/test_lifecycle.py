@@ -41,7 +41,7 @@ def test_sigterm_drain_finishes_calls_and_hands_back_unstarted_claims():
     assert r["attempts_burned_without_dial"] == 0 and r["stuck_in_progress"] == 0
 
 
-def test_drain_deadline_cancels_hung_calls_and_reaper_settles_them():
+def test_drain_deadline_cancels_hung_calls_and_reaper_holds_them_for_review():
     async def go():
         m = Mini(at(10, 0), n=5, concurrency=5, replicas=1, hang_rate=1.0)
         svc, _ = _service(m, drain_timeout_s=60)        # < dial_timeout_s: calls are cut at the deadline
@@ -58,7 +58,7 @@ def test_drain_deadline_cancels_hung_calls_and_reaper_settles_them():
     m, summary, in_progress, reaped = run(go())
     assert summary["cancelled_in_flight"] == 5 and in_progress == 5
     assert reaped["in_progress"] == 5
-    assert m.store.counts().get("pending", 0) == 5
+    assert m.store.counts().get("review", 0) == 5      # cut mid-call: held for CDR review, not redialled
     assert m.slots.free == m.slots.capacity
 
 
@@ -146,3 +146,21 @@ def test_task_protection_talks_to_the_ecs_agent_endpoint():
         {"ProtectionEnabled": False}]
     assert all(c[0] == "/task-protection/v1/state" for c in _Agent.calls)
     assert TaskProtection(agent_uri="").want(True) is False     # outside ECS: no-op
+
+
+def test_drain_wakes_a_dispatcher_waiting_for_admission():
+    # A worker waiting out a long trunk cooldown must hand its claim back as soon as the drain starts.
+    from pacer.scheduler import QueueItem
+
+    async def go():
+        m = Mini(at(10, 0), n=1)
+        now = m.clock.now()
+        (bid, seq), = await m.store.claim_due(now, m.cfg)
+        m.store.db.execute("INSERT OR REPLACE INTO trunk_state (trunk_id, cooldown_until) VALUES (?, ?)",
+                           (m.cfg.trunk_id, now.timestamp() + 3600))       # 3 s real at 1200x
+        task = asyncio.create_task(m.dispatcher.handle(QueueItem(bid, now, seq)))
+        await asyncio.sleep(0.05)
+        m.dispatcher.draining = True
+        await asyncio.wait_for(task, timeout=1.0)
+        return m.dispatcher.metrics["released"], (await m.store.get(bid)).status
+    assert run(go()) == (1, "pending")

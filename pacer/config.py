@@ -36,6 +36,8 @@ class PacerConfig:
     # --- leases (crash/restart recovery) ---
     queued_lease_s: int = 1800         # a claimed-but-unstarted row returns to pending after this
     call_lease_grace_s: int = 120      # in-progress lease = dial_timeout_s + grace
+    quarantine_timeouts: bool = False  # hold timed-out calls for CDR review instead of retrying; set
+                                       # True if the vendor can connect a call it never answered
 
     # --- vendor start-rate admission (shared through the store) ---
     vendor_start_limit: int = 30       # vendor contract: 30 starts per rolling 60 s per trunk

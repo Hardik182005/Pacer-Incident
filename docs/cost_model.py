@@ -8,8 +8,15 @@ applied, no tax. Prices were read from the public AWS Price List offer files
 on 2026-11-28 12:06 IST, except where marked EST (not in the files read; take the
 value from the public pricing page before relying on it).
 Telephony/SIP, voice AI/model and staffing costs are excluded.
+Rupee totals use an assumed FX rate (INR_PER_USD below), not a quoted market rate.
+
+Assumptions that move the result: one SQS long-poll consumer per task (receive up to 10
+messages, 20 s wait, so 3 polls per minute per task), not one poller per worker; send +
+receive + delete per dial, with retries and visibility extensions ignored; ~10 KB of vendor
+API traffic per dial, all counted as data out to the internet; ~200 bytes per log line.
 """
 H = 730
+INR_PER_USD = 85.0   # assumption for the rupee figure; change to the rate on the day
 
 P = {  # USD, ap-south-1, read 2026-11-28
     "fargate_arm_vcpu_h": 0.02383, "fargate_arm_gb_h": 0.00261,
@@ -48,6 +55,8 @@ def scenario(name, dials_day, tasks, vcpu, gb, rds_h, db_gb, backup_gb, metrics,
         ("NAT data processed (EST)", vendor_gb + 2, "GB", P["nat_gb_EST"]),
         ("Public IPv4 (NAT EIPs)", nat_gws * H, "h", P["ipv4_h"]),
         ("Interface endpoints (x2 AZ)", endpoints * 2 * H, "endpoint-h", P["vpce_h"]),
+        ("Interface endpoint data (logs, SQS, secrets)", (log_gb + 1) if endpoints else 0, "GB", P["vpce_gb"]),
+        ("Data out to internet (vendor API)", vendor_gb, "GB", P["dt_out_internet_gb"]),
         ("DR: snapshot copy to Hyderabad", dr_gb, "GB", P["dt_to_hyderabad_gb"]),
         ("DR: snapshot storage in Hyderabad (EST = Mumbai rate)", dr_gb, "GB-mo", P["rds_backup_gb_mo"]),
         ("ECR image storage (EST)", 0.2, "GB-mo", P["ecr_gb_mo_EST"]),
@@ -59,7 +68,7 @@ def scenario(name, dials_day, tasks, vcpu, gb, rds_h, db_gb, backup_gb, metrics,
         cost = q * price
         total += cost
         print(f"| {item} | {q:,.2f} | {unit} | {price:g} | {cost:,.2f} |")
-    print(f"| **total** | | | | **{total:,.2f}** |")
+    print(f"| **total** | | | | **{total:,.2f}** (INR {total * INR_PER_USD:,.0f}) |")
     return total
 
 
@@ -74,3 +83,5 @@ if __name__ == "__main__":
                            rds_h=P["rds_r7g_large_maz_h"], db_gb=200, backup_gb=200, metrics=860, alarm_metrics=391,
                            secrets=10, kms_keys=51, nat_gws=3, endpoints=6, dr_gb=200)
     print(f"\nsummary: today {base_today:,.0f}; target base {base_target:,.0f}; target high {high_target:,.0f} USD/month")
+    print(f"at INR {INR_PER_USD:g}/USD: today {base_today * INR_PER_USD:,.0f}; target base {base_target * INR_PER_USD:,.0f};"
+          f" target high {high_target * INR_PER_USD:,.0f} INR/month")

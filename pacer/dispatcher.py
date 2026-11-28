@@ -37,8 +37,16 @@ class Dispatcher:
         self.cfg = cfg
         self.metrics: Counter = Counter()
         self.active_calls = 0
-        self.draining = False          # set on SIGTERM: hand back unstarted claims, start nothing new
+        self._drain = asyncio.Event()  # set on SIGTERM: hand back unstarted claims, start nothing new
         self._rng = random.Random()
+
+    @property
+    def draining(self) -> bool:
+        return self._drain.is_set()
+
+    @draining.setter
+    def draining(self, on: bool) -> None:
+        self._drain.set() if on else self._drain.clear()
 
     async def handle(self, item: QueueItem) -> None:
         async with self.slots.slot():
@@ -61,7 +69,10 @@ class Dispatcher:
             if d.kind != "wait":
                 return d
             self.metrics["admission_wait_" + d.reason] += 1
-            await self.clock.sleep(d.wait_s)
+            try:                            # wait for admission, but wake at once if a drain starts
+                await asyncio.wait_for(self._drain.wait(), timeout=max(d.wait_s, 0) / self.clock.speed)
+            except asyncio.TimeoutError:
+                pass
 
     async def _place(self, d: DialDecision) -> None:
         self.metrics["dial_started"] += 1
@@ -85,11 +96,12 @@ class Dispatcher:
             outcome = "failed"
         except asyncio.TimeoutError:
             # No final response within dial_timeout_s. The vendor has no status API in this
-            # contract, so the outcome is unknown: count the attempt and retry on normal backoff.
+            # contract, so the outcome is unknown: count the attempt and retry on normal backoff
+            # (or hold the row for CDR review when cfg.quarantine_timeouts is set).
             outcome = "timeout_unknown"
             self.metrics["dial_timeout"] += 1
         except asyncio.CancelledError:
-            # Shutdown mid-call: leave the row in_progress with its bounded lease; reap_expired settles it.
+            # Shutdown mid-call: leave the row in_progress with its bounded lease; reap_expired holds it for review.
             self.metrics["dial_cancelled"] += 1
             raise
         except Exception as e:  # noqa: BLE001 - settle the row, log only the type (no payload)
@@ -98,7 +110,7 @@ class Dispatcher:
 
         if not await self.store.finish_dial(d, self.clock.now(), outcome, self.cfg):
             self.metrics["fenced_late_completion"] += 1
-            log.warning("late completion ignored borrower=%s (lease was reaped)", d.borrower_id)
+            log.warning("late completion after reaped lease borrower=%s outcome=%s", d.borrower_id, outcome)
             return
         self.metrics["outcome_" + outcome] += 1
         log.info("call ended borrower=%s attempt=%d outcome=%s", d.borrower_id, d.attempt_no, outcome)

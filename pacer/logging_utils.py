@@ -1,9 +1,12 @@
 """Logging setup with PII redaction.
 
 Service code logs opaque borrower ids only. The redacting formatter is a second
-line of defence: it masks Indian mobile numbers (with or without +91/0 prefix)
-in the fully formatted record, including exception text, before any handler
-writes it.
+line of defence: it masks Indian mobile numbers (with or without +91/0 prefix,
+spaced or hyphenated), email addresses, credentials in connection strings
+(scheme://user:pass@host), Bearer tokens and key=value secrets in the fully
+formatted record, including exception text, before any handler writes it.
+Every masked record is counted (LogRedactions): a non-zero count means some
+code path logged something it should not have, which is worth finding.
 """
 import logging
 import os
@@ -11,12 +14,24 @@ import re
 import sys
 from typing import Optional
 
-_PHONE = re.compile(r"(?<!\d)(?:\+?91[\s-]?|0)?[6-9]\d{9}(?!\d)")
+_DSN_CREDS = re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]*://)[^\s/@]+@")
+_BEARER = re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+")
+_KV_SECRET = re.compile(r"(?i)\b(password|passwd|secret|api[_-]?key|token)(\s*[:=]\s*)[^\s,;)'\"]+")
+_PHONE = re.compile(r"(?<!\d)(?:\+?91[\s-]?|0)?[6-9](?:[\s-]?\d){9}(?!\d)")
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+redactions = 0          # records changed by redact(); exported as the LogRedactions metric
 
 
 def redact(text: str) -> str:
-    return _EMAIL.sub("<email>", _PHONE.sub("<phone>", text))
+    global redactions
+    out = _DSN_CREDS.sub(r"\1<credentials>@", text)      # before _EMAIL: user:pass@host looks like one
+    out = _BEARER.sub(r"\1<redacted>", out)
+    out = _KV_SECRET.sub(r"\1\2<redacted>", out)
+    out = _EMAIL.sub("<email>", _PHONE.sub("<phone>", out))
+    if out != text:
+        redactions += 1
+    return out
 
 
 class RedactingFormatter(logging.Formatter):
