@@ -24,11 +24,26 @@ provider "aws" {
   }
 }
 
+# Disaster-recovery region, also in India: replicated database backups only.
+provider "aws" {
+  alias  = "dr"
+  region = var.dr_region
+  default_tags {
+    tags = { service = "voiz-pacer", data_class = "borrower-pii" }
+  }
+}
+
 # ---------------------------------------------------------------- inputs
 variable "region" {
   type        = string
   default     = "ap-south-1" # borrower data stays in India (RBI digital lending data-localisation)
   description = "AWS region for every resource in this stack."
+}
+
+variable "dr_region" {
+  type        = string
+  default     = "ap-south-2" # Hyderabad: a second Indian region, so recovery never moves data abroad
+  description = "Region that receives replicated RDS automated backups."
 }
 
 variable "vpc_id" { type = string }
@@ -312,6 +327,24 @@ resource "aws_db_instance" "pacer" {
   enabled_cloudwatch_logs_exports = ["postgresql"]
 }
 
+# In-India DR: automated backups and transaction logs replicate to Hyderabad,
+# so a Mumbai regional outage can be restored to a point in time minutes old.
+# Recovery is a restore plus a fenced cut-over (REPORT.md, Part D), never two
+# regions dialing at once.
+resource "aws_kms_key" "dr" {
+  provider                = aws.dr
+  description             = "${local.name}: replicated RDS backups in ${var.dr_region}"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+}
+
+resource "aws_db_instance_automated_backups_replication" "dr" {
+  provider               = aws.dr
+  source_db_instance_arn = aws_db_instance.pacer.arn
+  kms_key_id             = aws_kms_key.dr.arn
+  retention_period       = 14
+}
+
 # ---------------------------------------------------------------- image + logs
 resource "aws_ecr_repository" "pacer" {
   name                 = local.name
@@ -529,8 +562,9 @@ resource "aws_ecs_service" "pacer" {
 
 # ---------------------------------------------------------------- alarms
 # 1. Pacer stalled or starved of channels: the window is open, at least one
-#    trunk's worth of borrowers is due, and starts fall below a quarter of the
-#    slowest healthy rate (C channels / 600 s max call = C/2 starts per 5 min).
+#    trunk's worth of borrowers is due, and starts fall below half of the
+#    slowest healthy rate (C channels / 600 s max call = C/2 starts per 5 min),
+#    i.e. below C/4 starts per 5 min.
 #    INC-2411 leaked channels gradually, so "zero dials" would not have paged.
 #    Missing data pages too, because a dead service emits nothing.
 #    Replayed in sim/alarm_replay.py (REPORT.md, alarms).
