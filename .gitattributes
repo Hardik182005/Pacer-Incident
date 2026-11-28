@@ -1,0 +1,5 @@
+# Keep LF in every checkout so protected files stay byte-identical on Windows clones too.
+* text=auto eol=lf
+*.png binary
+*.mp4 binary
+*.pdf binary

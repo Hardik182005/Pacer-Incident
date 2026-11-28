@@ -1,0 +1,28 @@
+# Local secrets and environment
+.env
+.env.*
+!.env.example
+
+# Simulator output (may contain borrower identifiers in the original code)
+logs/*.log
+logs/*.log.*
+*.db
+*.sqlite3
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Terraform local state and providers
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+
+# Local run artefacts
+.local-runs/
+out/
