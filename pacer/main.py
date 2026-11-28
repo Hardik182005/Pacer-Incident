@@ -27,6 +27,7 @@ from datetime import datetime
 from typing import Optional
 
 from .clock import IST, SimClock
+from .compliance import may_start_call
 from .config import PacerConfig
 from .dispatcher import Dispatcher
 from .ecs import TaskProtection
@@ -89,7 +90,9 @@ class Service:
         m["InFlightCalls"] = (float(self.dispatcher.active_calls), "Count")
         m["FreeSlots"] = (float(self.dispatcher.slots.free), "Count")
         m["LocalQueueDepth"] = (float(self.queue.qsize()), "Count")
-        m["DueBacklog"] = (float(await self.store.due_backlog(self.clock.now())), "Count")
+        now = self.clock.now()
+        m["DueBacklog"] = (float(await self.store.due_backlog(now)), "Count")
+        m["CallingWindowOpen"] = (1.0 if may_start_call(now, self.cfg) else 0.0, "None")   # scopes the stall alarm
         return emf_record({"Service": "pacer", "Trunk": self.cfg.trunk_id}, m)
 
     async def _every(self, seconds: float, fn, stop: asyncio.Event):

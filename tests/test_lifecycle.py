@@ -109,7 +109,7 @@ def test_service_heartbeat_and_emf_metrics_carry_no_borrower_data(tmp_path):
     assert healthy[0], healthy
     docs = [json.loads(x) for x in lines]
     names = {mm["Name"] for d in docs for mm in d["_aws"]["CloudWatchMetrics"][0]["Metrics"]}
-    assert {"DialsStarted", "Vendor429", "DialTimeouts", "DueBacklog", "InFlightCalls"} <= names
+    assert {"DialsStarted", "Vendor429", "DialTimeouts", "DueBacklog", "InFlightCalls", "CallingWindowOpen"} <= names
     assert sum(d["DialsStarted"] for d in docs) > 0
     assert not any(PHONE_RE.search(x) for x in lines)
 
