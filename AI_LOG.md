@@ -30,6 +30,21 @@ implement the fixes, and Carbon to challenge them. To catch hallucinations, we c
 factual claims against the brief, the code, the vendor's call records, or a repeatable test.
 Agreement between two models was never enough on its own."
 
+### Role prompts: what each AI was told it was
+
+Each tool's prompt opened by giving it a role and a definition of "done", so it would push
+back instead of agreeing. Quoted verbatim from the candidate's prompt files, which stay
+outside Git. Only the opening lines are shown here.
+
+| Tool and prompt | Role it was given (verbatim) | Why that framing |
+|---|---|---|
+| Claude Code, `MASTER_PROMPT.md` | "Run this as the candidate's engineering collaborator. Own the investigation, implementation, tests, infrastructure edits, research, documentation, video preparation and packaging for INC-2411." Also: "**Success means a reviewer can reproduce the harm, see the same scenario improve, inspect the change that caused the improvement, and challenge the candidate about a real trade-off.**" And: "A defensible partial fix beats an undocumented claim that everything is perfect." | A collaborator that owns the result, with "done" defined as evidence a reviewer can rerun, not "the code runs" |
+| Claude Code, `TESTING_PROMPT.md` | "Your job is to challenge the fix, capture trustworthy evidence, repair genuine in-scope regressions, and recheck the final commit. The candidate needs to explain what each test proves." | A tester, not a builder: the model that wrote the fix had to try to break it |
+| Carbon, `CARBON_REVIEW_PROMPT.md` | "You are Carbon, the second engineer reviewing Hardik's VOIZ Pacer solution. Claude Opus is implementing it in a terminal. … Verify claims yourself, look for defects Opus missed, and challenge your own conclusions with a counterexample. Prioritize borrower harm, incorrect measurements and missing deliverables." | A peer reviewer on a different model, told to look for what the implementer missed and to attack its own findings |
+| Claude Code subagents (P5 in §3) | Fresh critiques with no memory of the implementation | No bias toward code they had not written |
+
+The ChatGPT preparation prompts were not saved, so none are quoted here.
+
 ## 2. Timeline (28 Nov 2026, IST)
 
 | Time | What happened | Evidence |
@@ -54,6 +69,7 @@ Agreement between two models was never enough on its own."
 | 14:16–14:35 | Critique findings checked and fixed: lender-scoped channel count, stall alarm on expected starts, harm alarm breaching on missing data, capacity and deploy corrections | Commit after `9639a9d` |
 | 14:35–14:55 | Fresh clone from GitHub in a new venv failed on import (no time-zone data on Windows); `tzdata` added with a written reason. Brief checked line by line against REPORT.md; four gaps filled | `1cc4b46`, `f72711b` and the next commit |
 | 14:55–15:00 | Every `REPORT.md` reference in code and Terraform grepped; two docstrings named report sections that no longer exist and were fixed. A second fresh clone from GitHub, at `0c4c1d0`, passed all 49 tests in a new venv | `0c4c1d0` |
+| 15:00–16:00 | Candidate recorded the walkthrough narration (outside Git). Claude Code transcribed it locally (faster-whisper, word timings), re-timed each slide to the second its block starts, inserted the separately recorded research clip at a measured pause, and normalized loudness to −16 LUFS. The finished file was re-transcribed to check every slide boundary | Video kept outside Git |
 
 ## 3. Five pivotal prompts
 
