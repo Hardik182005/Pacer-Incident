@@ -87,7 +87,7 @@ pip install -r requirements.txt
 ## Tests
 
 ```bash
-python -m pytest -q                 # 48 passed, about 15 s
+python -m pytest -q                 # 49 passed, about 15 s
 ```
 
 | Test file | Incident symptom it pins down |
@@ -116,8 +116,12 @@ lease tests fail only because the original has no lease or `review` API.
 ## Run a simulated day
 
 ```bash
-python -m sim.run_campaign --seed 7 --json out/fixed7.json
+mkdir -p out                        # PowerShell: New-Item -ItemType Directory -Force out
+python -m sim.run_campaign --seed 7 --log out/fixed7.log --json out/fixed7.json
 ```
+
+The JSON writer does not create folders, so make `out/` first. Use a new file name per
+run, because the logger truncates a reused log file.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -175,7 +179,7 @@ hangs off it keeps dialing and places 1,144 calls after 19:00.
 ## Alarms, cost and infrastructure checks
 
 ```bash
-python -m sim.alarm_replay docs/evidence/replay/orig7_timeline.json   # stall pages 10:30 (onset 10:25)
+python -m sim.alarm_replay docs/evidence/replay/orig7_timeline.json   # stall pages 09:05
 python docs/cost_model.py                                             # today and 500k dials/day, USD and INR
 terraform -chdir=infra init -backend=false
 terraform -chdir=infra validate
@@ -214,18 +218,21 @@ All in `pacer/config.py` (`PacerConfig`). Defaults are the values measured in RE
 
   | Alarm | Fires when |
   |---|---|
-  | `stalled` | Window open, backlog ≥ channels and starts < channels / 4 |
-  | `cdr-customer-harm` | A harm count from CDR reconciliation is above 0. The emitter is not built, so this alarm is wired but silent. |
+  | `stalled` | Window open, backlog ≥ channels and starts below half the expected 5-minute rate (44 at 40 channels; normal is 88). `channel_seconds_per_start` sets the expected rate. |
+  | `cdr-customer-harm` | A harm count from CDR reconciliation is above 0. Missing data counts as breaching, and the emitter is not built, so this alarm sits in ALARM until the job exists. Until then, audit the vendor CDRs by hand every hour. |
   | `vendor-429` | More than 50 vendor 429s in 5 minutes |
   | `unknown-outcomes` | More than 10 lost or unknown results in 5 minutes |
   | `dlq-not-empty` | Any message in the dead-letter queue |
 
-  Replayed offline against the original day: the stall alarm pages at 10:30 (onset 10:25),
-  and harm and 429 alarms at 08:05. On the fixed runs none fires.
+  Replayed offline: on the original day the stall alarm pages at 09:05 and the harm and 429
+  alarms at 08:05. A `--workers 10` day at 24% of normal throughput pages at 08:05. No fixed
+  40-channel day pages. The c120 experiment pages once, on its 08:00 ramp.
 - **Deploys.** Tasks hold ECS scale-in protection while calls run, so a rolling deploy
-  waits until they are idle, which in practice means after 19:00. A daytime hotfix drains
-  each old task for 100 s (`stopTimeout` 120 s), and any call still live is cut and held in
-  `review`.
+  waits until the last call ends: about 19:10, because starts stop at 18:59 and a call can
+  last 600 s. Gate the deploy on zero calls in flight, not on the clock. A daytime hotfix
+  drains each old task for 100 s (`stopTimeout` 120 s). A call with more than 100 s left is
+  abandoned without a hang-up, keeps its channel counted until its lease expires, then waits
+  in `review`.
 - **Reopen INC-2411** on any of the criteria at the end of REPORT §6.
 
 ## Known limits
@@ -236,6 +243,9 @@ All in `pacer/config.py` (`PacerConfig`). Defaults are the values measured in RE
   `review`-age metric, the CDR reconciliation job and its harm emitter.
 - A 429 costs the borrower its queue position. 7–13 borrowers per capacity-bound run went
   undialed for that reason.
+- A failed ECS protection request is only logged as a warning; there is no metric for it.
+- The channel count is per lender (one trunk per lender deployment). A second trunk for the
+  same lender needs a trunk column on call rows.
 - One trunk is channel-bound at about 17.6 starts per minute. Doubling demand needs a second
   vendor quota, not more workers. The `--concurrency 120` runs are an experiment, not a
   recommendation.
@@ -269,6 +279,10 @@ Each commit is one coherent change with its measurement in the message:
 | `8451736` | Every alarm 1 of 1 on 300 s |
 | `af1bf88` | `review` status, lender scoping, wider redaction, drain wake (Carbon review) |
 | `20603ff` | REPORT.md and its page-limit check |
+
+Later commits add this README and AI_LOG.md, then fixes from two independent critiques:
+a lender-scoped channel count, a stall alarm based on expected starts, and a harm alarm that
+pages when its feed is missing (`git log --oneline`).
 
 ## Where the evidence is
 

@@ -51,6 +51,7 @@ Agreement between two models was never enough on its own."
 | 13:40–13:51 | Claude usage limit reached; work paused until it reset | Session record |
 | 13:55 | Report rewritten and rendered at 6 pages, Part D about 1.0 page | `20603ff` |
 | ~14:05 | Working prompts 3 and 4 run as independent critiques (P5) | §3 |
+| 14:16–14:35 | Critique findings checked and fixed: lender-scoped channel count, stall alarm on expected starts, harm alarm breaching on missing data, capacity and deploy corrections | Commit after `9639a9d` |
 
 ## 3. Five pivotal prompts
 
@@ -122,7 +123,19 @@ That is a process miss. Two were then run verbatim, with the real numbers insert
 subagents that had not seen the implementation, could not edit the repo, and could run at
 most two simulator days.
 
-Both critiques were still running at 14:10. Their findings, and what was accepted or rejected, are added to this section when they finish.
+Both finished by 14:16. Each claim was checked against the code before anything changed.
+
+| Critique finding | Verdict after checking | What changed |
+|---|---|---|
+| **#4 Release:** the stall alarm pages only below C/4 (10 starts per 5 min) against a normal 88. A `--workers 10` day at 24% of normal throughput, with every harm counter 0, "no alarm fired all day". | **Confirmed in substance, one detail wrong.** Claude Code reran that day itself (2,742 dials, 5,258 never dialed). The old rule did page once, at 12:20, about four hours after onset. | Threshold is now half the expected rate, min(C × 300 / 136 s, 129) / 2, so 44 at 40 channels. Replays: the original day pages at 09:05 (was 10:30), the workers-10 day at 08:05, and fixed 40-channel days never. The c120 experiment pages once, on its 08:00 ramp, which is disclosed. Run saved as `docs/evidence/replay/fixed_w10_timeline.json`. |
+| **#4:** the CDR-harm alarm has no feed and `treat_missing_data = "notBreaching"`, so it stays green forever | **Confirmed** | Missing data now breaches. The alarm sits in ALARM until the reconciliation job exists, with an hourly manual CDR audit in the meantime. |
+| **#4:** no run puts two dispatchers on one trunk; no fixed run produced a `review` row | Accurate | Disclosed, not added in the time left |
+| **#4:** an unseen seed, 404 | A real holdout: 11,374 dials, 0/0/0/0 harm, 31 refunded 429s, 0 phone lines in an 11,985-line log | Mentioned as independent evidence |
+| **#3 Capacity:** "136 s occupancy" is inflated, because the 39.9 busy channels is a mean of 5-minute maxima | **Confirmed** (`sim/run_campaign.py:141` keeps the max of 1-minute samples). From the `telephony.py` distributions the mock's mean hold is 123.4 s; the extra ~13 s per start is timer tick. | REPORT §5: 1,560 channels and 39 trunks (were 1,720 and 43); one trunk's channel ceiling 19.4 starts/min (17.6 measured) |
+| **#3:** "every query is scoped by `lender_id`" is false. `store.py:240` counts in-progress rows for all lenders. | **Confirmed.** It survived the Carbon fix in `af1bf88`. | Count scoped to the lender. `test_another_lenders_live_calls_do_not_use_this_lenders_channels` fails on the old store (`['wait', 'wait']`) and passes now. |
+| **#3:** "Fixed c120 is safe" breaks REPORT's own reopen rule (429s > 0.5% of starts) | **Confirmed** (1,305 429s on 15,310 starts is 8.5%) | Reworded |
+| **#3:** "deploys wait until after 19:00" is false. Calls started at 18:59 run to about 19:10, and a drain abandons about half of live calls without a hang-up. | **Confirmed** | REPORT §6 and the README: gate deploys on zero calls in flight; the abandoned-call path is disclosed |
+| **#3:** license about 56 channels instead of 120 (one run: 14,845 dials, 0 harm, 138 429s) | Plausible, but one noisy run | Not adopted |
 
 Prompts 1 (diagnosis) and 2 (vendor boundary) were **not** run as separate critiques. The
 substance of prompt 2, "at which interruption could the borrower be called twice?", is what
@@ -214,6 +227,10 @@ in commit messages or the session.
 | M14 | Tooling slips: a shell heredoc wrote control characters into the redaction regexes; Git Bash did not convert `/e/…` paths inside `python -c`; a cp1252 console broke on Unicode output; a removed worktree left a locked `.git/worktrees/orig_wt` | Failing tests and commands | Regexes rewritten with the file editor; paths passed as arguments; `PYTHONIOENCODING=utf-8`. The stale worktree entry is harmless and stays local. |
 | M15 | The four MASTER_PROMPT working prompts were not run as distinct critiques until 14:00 | Rereading the prompt for this log | Prompts 3 and 4 run (§3 P5); 1 and 2 declared not run |
 | M16 | Carbon: "daytime deploy deadlock + rollback", and 2-of-2 as the alarm fix | Claude Code, against the AWS page and the replay | Overstated or weaker (§5) |
+| M17 | The third stall alarm, C/4, was tuned on one incident trace and slept through a day at 24% throughput | Critique #4 | Half of expected starts (P5) |
+| M18 | `af1bf88`'s message and REPORT said every query was lender-scoped; the channel count was not | Critique #3 | Scoped, with a red/green test |
+| M19 | Capacity used 136 s from a max-of-samples gauge | Critique #3 | 123.4 s from the vendor model |
+| M20 | Subagent: "no alarm fired all day" on the workers-10 day | Claude Code's own rerun of the old rule | It paged once, at 12:20. The finding stood, the detail did not. |
 
 ## 7. The candidate's own contributions, kept apart from agent checks
 

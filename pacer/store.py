@@ -236,8 +236,10 @@ class Store:
             self.db.commit()
             return DialDecision("capped", borrower_id, claim_seq)
 
-        # Trunk-wide channel cap: in-progress rows are the channels in use, across all processes.
-        in_progress = self.db.execute("SELECT count(*) FROM borrowers WHERE status = 'in_progress'").fetchone()[0]
+        # Channel cap: this lender's in-progress rows are the channels in use on its trunk, across
+        # all processes (one trunk per lender deployment; a second trunk needs a trunk column here).
+        in_progress = self.db.execute("SELECT count(*) FROM borrowers WHERE status = 'in_progress'"
+                                      " AND lender_id = ?", (cfg.lender_id,)).fetchone()[0]
         if in_progress >= cfg.max_concurrency:
             return DialDecision("wait", borrower_id, claim_seq, wait_s=5.0, reason="channels")
 

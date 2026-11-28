@@ -156,6 +156,16 @@ def test_a_lender_never_claims_reaps_or_dials_another_lenders_borrowers():
     assert reaped["queued"] == 1 and status_b == "queued"     # only LENDER_A's lease was reaped
 
 
+def test_another_lenders_live_calls_do_not_use_this_lenders_channels():
+    async def go():
+        m = Mini(at(10, 0), n=4, concurrency=2)
+        m.store.db.execute("UPDATE borrowers SET lender_id = 'LENDER_B', status = 'in_progress' WHERE id IN (3, 4)")
+        now = m.clock.now()
+        claims = await m.store.claim_due(now, m.cfg)
+        return [(await m.store.begin_dial(b, s, now, m.cfg)).kind for b, s in claims]
+    assert run(go()) == ["dial", "dial"]      # LENDER_B's 2 live calls are on its own trunk
+
+
 def test_attempt_cap_holds_at_dispatch_even_if_row_was_claimed():
     async def go():
         m = Mini(at(10, 0), n=1)

@@ -24,6 +24,14 @@ from pacer.config import PacerConfig
 
 VENDOR_429_PER_5MIN = 50       # infra/main.tf alarm 3: a third of the 150-start 5-minute quota rejected
 UNKNOWN_PER_5MIN = 10          # infra/main.tf alarm 4: ~9% of a 40-channel trunk's 5-minute starts
+CHANNEL_SECONDS_PER_START = 136  # infra/main.tf var.channel_seconds_per_start (fixed default7)
+
+
+def stall_min_starts(cfg: PacerConfig, bucket_s: int = 300) -> int:
+    """infra/main.tf local.stall_min_starts: half the expected starts in a bucket."""
+    limit = cfg.vendor_start_limit - cfg.admission_headroom_starts
+    admitted = bucket_s * limit / (cfg.vendor_start_window_s + cfg.admission_window_pad_s)
+    return int(min(cfg.max_concurrency * bucket_s / CHANNEL_SECONDS_PER_START, admitted) // 2)
 
 
 def evaluate(doc: dict) -> dict:
@@ -32,10 +40,11 @@ def evaluate(doc: dict) -> dict:
     lag = cfg.dial_timeout_s // doc["bucket_s"]
     rows = doc["rows"]
     c = cfg.max_concurrency
+    floor_starts = stall_min_starts(cfg, doc["bucket_s"])
     for i, r in enumerate(rows):
         t = datetime.fromisoformat(r["bucket_start"])
         r["window"] = may_start_call(t, cfg) or may_start_call(t + step - timedelta(seconds=1), cfg)
-        r["stall_breach"] = (r["window"] and r.get("due_backlog", 0) >= c and r["dials"] < c / 4)
+        r["stall_breach"] = (r["window"] and r.get("due_backlog", 0) >= c and r["dials"] < floor_starts)
         r["harm"] = r["outside_window"] + r["after_ptp"] + r["dup_10min"] + r["over_cap"]
         r["timeouts"] = rows[i - lag]["hung"] if i >= lag else 0
 

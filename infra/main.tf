@@ -84,6 +84,12 @@ variable "max_concurrency" {
   description = "Licensed SIP channels on the trunk. Enforced trunk-wide in the database, not per task."
 }
 
+variable "channel_seconds_per_start" {
+  type        = number
+  default     = 136
+  description = "Measured channel-seconds per call start (fixed default7: 40 channels at 17.6 starts/min). Re-measure per trunk from CDRs; it sets the stall alarm's expected rate."
+}
+
 variable "db_instance_class" {
   type    = string
   default = "db.t4g.small"
@@ -109,6 +115,8 @@ locals {
   partition  = data.aws_partition.current.partition
   log_group  = "/ecs/${local.name}"
   metric_ns  = "VOIZ/Pacer"
+  # Half the expected starts per 5 min: channel-bound, or capped by 28 admitted per 65 s.
+  stall_min_starts = floor(min(var.max_concurrency * 300 / var.channel_seconds_per_start, 300 * 28 / 65) / 2)
   metric_dims = {
     Service = "pacer"
     Trunk   = var.trunk_id
@@ -563,16 +571,18 @@ resource "aws_ecs_service" "pacer" {
 # ---------------------------------------------------------------- alarms
 # 1. Pacer stalled or starved of channels: the window is open, at least one
 #    trunk's worth of borrowers is due, and starts fall below half of the
-#    slowest healthy rate (C channels / 600 s max call = C/2 starts per 5 min),
-#    i.e. below C/4 starts per 5 min.
-#    INC-2411 leaked channels gradually, so "zero dials" would not have paged.
+#    expected 5-minute rate, min(C x 300 / channel_seconds_per_start, the
+#    28-per-65 s admission ceiling). At 40 channels that is 88 expected and a
+#    page below 44. INC-2411 leaked channels gradually, so "zero dials" would
+#    not have paged, and a C/4 floor (10 per 5 min) slept through a day at 24%
+#    of normal throughput.
 #    1 of 1 so the page lands ~5 min after the first breaching period (2 of 2
 #    paged at 10 min plus ingestion, over the 10-minute target).
 #    Missing data pages too, because a dead service emits nothing.
 #    Replayed in sim/alarm_replay.py (REPORT.md, alarms).
 resource "aws_cloudwatch_metric_alarm" "pacer_stalled" {
   alarm_name          = "${local.name}-stalled"
-  alarm_description   = "Window open, due backlog >= channels, fewer than channels/4 starts in a 5-minute period (pages ~5 min after onset)."
+  alarm_description   = "Window open, due backlog >= channels, fewer than half the expected starts in a 5-minute period (pages ~5 min after onset)."
   comparison_operator = "GreaterThanOrEqualToThreshold"
   threshold           = 1
   evaluation_periods  = 1
@@ -583,7 +593,7 @@ resource "aws_cloudwatch_metric_alarm" "pacer_stalled" {
 
   metric_query {
     id          = "stalled"
-    expression  = "IF(window > 0 AND backlog >= ${var.max_concurrency} AND dials < ${floor(var.max_concurrency / 4)}, 1, 0)"
+    expression  = "IF(window > 0 AND backlog >= ${var.max_concurrency} AND dials < ${local.stall_min_starts}, 1, 0)"
     label       = "Stalled"
     return_data = true
   }
@@ -629,8 +639,10 @@ resource "aws_cloudwatch_metric_alarm" "cdr_customer_harm" {
   comparison_operator = "GreaterThanThreshold"
   threshold           = 0
   evaluation_periods  = 1
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = [var.alarm_topic_arn]
+  # Missing data pages: a harm alarm with no feed must not look green. Until the
+  # reconciliation job publishes these metrics, this alarm sits in ALARM by design.
+  treat_missing_data = "breaching"
+  alarm_actions      = [var.alarm_topic_arn]
 
   metric_query {
     id          = "harm"
