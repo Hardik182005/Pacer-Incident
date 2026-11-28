@@ -110,7 +110,7 @@ rm -rf ../pacer-orig-tests/tests && cp -r tests ../pacer-orig-tests/tests
 git worktree remove --force ../pacer-orig-tests
 ```
 
-Result on 2026-11-28: 27 failed, 10 passed, and 2 files (`test_lifecycle.py`,
+Result on 2026-11-28: 28 failed, 10 passed, and 2 files (`test_lifecycle.py`,
 `test_redaction.py`) cannot import because the original has no drain, health or redaction
 code. The nine behavioural tests in `test_dispatch_safety.py` are the direct evidence. Some
 lease tests fail only because the original has no lease or `review` API.
@@ -142,7 +142,7 @@ run, because the logger truncates a reused log file.
 `ptp_borrowers`, `never_dialed`, `stuck_in_progress`, the four harm counters
 (`dup_dials_within_10min`, `dials_after_ptp`, `borrowers_over_attempt_cap`,
 `out_of_window_dials`), `attempts_burned_without_dial`, `log_lines_with_phone_numbers`,
-`latest_dial`, and hourly dials and queue depth. On the fixed code expect about 11–12k dials
+`latest_dial`, and hourly dials and queue depth. On the fixed code expect about 10.5–12k dials
 at 40 channels, every harm counter, `stuck_in_progress` and the PII count at 0, the last dial
 just before 19:00, and zero to a few hundred refunded 429s. On the original expect a few
 thousand dials or fewer, dialing that dies before evening with 40 rows stuck, nonzero harm
@@ -326,6 +326,9 @@ Nothing was deployed, no real call was placed, and no AWS API was called.
   few refunded 429s when event-loop lag pushes a 31st start into the vendor's window. The same
   seed does not give identical counts twice. Compare runs on one machine, run them one at a
   time, and use several seeds. A lower `--speed` gives finer simulated time but a longer run.
+  A fresh clone of `1cc4b46` (new venv, `pip install -r requirements.txt`), run while another
+  process loaded the CPU, gave 10,478 dials and 79 refunded 429s, with every harm counter,
+  `stuck_in_progress` and the PII count at 0, and 49 tests passing.
 - **Line endings.** `.gitattributes` keeps LF in every checkout, so the protected-file hashes
   above match on Windows clones too.
 - **Console encoding.** If a script fails on a non-ASCII character in PowerShell, set

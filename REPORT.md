@@ -1,6 +1,6 @@
 # INC-2411: VOIZ Pacer root cause, fix and way forward
 
-Lender A collections campaign, 24 Nov 2026. Original code: commit `12deaac`, the organizer snapshot with secrets redacted. Fix: the commits after it (`git log --oneline 12deaac..`). All numbers come from the bundled simulator and the unmodified `sim/report.py`; `pacer/telephony.py` and `sim/report.py` are byte-identical to the snapshot. Raw aggregates are in `docs/evidence/`, and `python docs/evidence/summarize.py` rebuilds section 3. Nothing was deployed. "Simulated" means measured here; "hypothesis" means not reproducible here. Layout: `python docs/render_report.py` (A4, 14/13 mm margins, 9.5 pt body, 7.8 pt tables).
+Lender A collections campaign, 24 Nov 2026. Original code: commit `12deaac`, the organizer snapshot with secrets redacted. Fix: the commits after it (`git log --oneline 12deaac..`). All numbers come from the bundled simulator and the unmodified `sim/report.py`; `pacer/telephony.py` and `sim/report.py` are byte-identical to the snapshot. Raw aggregates are in `docs/evidence/`, and `python docs/evidence/summarize.py` rebuilds section 3. Nothing was deployed. "Simulated" means measured here; "hypothesis" means not reproducible here. Page count: `python docs/render_report.py`.
 
 ## Summary
 
@@ -70,9 +70,9 @@ Same Windows host, Python 3.13.2, same flags on both sides, rc=0, runs one after
 | hang0 (`--seed 7 --hang-rate 0`) | 13,266 → 12,446 | 3,214 → 8 | 1,452 → 1,459 | 2,309 → 8 | 40 → 0 | 3,729/1,220/828/1,144 → 0 | 1,894 → 0 | 29,706 → 0 | 20:03 → 18:59 |
 
 - **Throughput.** Fixed default7 dials 999–1,107 per hour, flat from 08:00 to 19:00. Original holdout101 dials 801, 404, 286, 148, 72 and 11.
-- **Fixed 429s are timing noise, and are refunded.** At 1,200× with 15.6 ms Windows timers, one tick is about 19 simulated seconds, so milliseconds of event-loop lag between admission and the vendor call can put 31 starts in the vendor's window. Five fixed c120 runs today gave 26, 174, 188, 1,305 and 322 429s, all with zero harm. In real time the 5 s admission pad is far larger than that lag.
-- **Never dialed 7–9 (fixed)** occurs only in runs with 429s: a 429 resets `next_attempt_at`, sending the borrower to the back of a capacity-bound queue (section 6). Fixed hang0 dials less than the original because the original dialed after hours and redialed duplicates. c20 is channel-bound. At `--hang-rate 0.15` the fixed pacer places 8,030 dials with zero harm and zero stuck rows.
-- **Tests.** 48 pass on the fixed tree (`python -m pytest -q`, 14 s). On the original code, 37 import and 27 fail; only the 9 in `test_dispatch_safety.py` exercise the original scheduler and dispatcher, and the other 18 call new APIs, so they are not evidence. One rate-limit test failed once in about 11 runs at clock speed 300; it now runs at 120 with unchanged assertions (`tests/test_dispatch_safety.py:72`). The diagnosis is a hypothesis: that output was not captured.
+- **Fixed 429s are timing noise, and are refunded.** At 1,200× with 15.6 ms Windows timers, one tick is about 19 simulated seconds, so event-loop lag can put 31 starts in the vendor's window. Five fixed c120 runs gave 26, 174, 188, 1,305 and 322 429s, all with zero harm. In real time the 5 s admission pad dwarfs that lag.
+- **Never dialed 7–9 (fixed)** occurs only in runs with 429s: a 429 resets `next_attempt_at`, sending the borrower to the back of a capacity-bound queue (section 6). Fixed hang0 dials less because the original dialed after hours and redialed duplicates. At `--hang-rate 0.15` the fixed pacer places 8,030 dials with zero harm and zero stuck rows.
+- **Tests.** 49 pass on the fixed tree (`python -m pytest -q`, 15 s). On the original code, 38 import and 28 fail; only the 9 in `test_dispatch_safety.py` exercise the original scheduler and dispatcher, and the other 19 call new APIs, so they are not evidence. One rate-limit test failed once in about 11 runs at clock speed 300; it now runs at 120 with unchanged assertions (`tests/test_dispatch_safety.py:72`). The diagnosis is a hypothesis: that output was not captured.
 
 ## 4. Infrastructure (Part C)
 
@@ -132,24 +132,24 @@ NAT (with its public IPs) and RDS are 86% of today's bill. A 43× increase in vo
 | Simultaneous channels | 758 × 123.4 / 60 ≈ **1,560** |
 | One trunk's ceilings | Channels: 40 × 60 / 123.4 = 19.4 starts/min (17.6 measured). Starts: 30/min by contract, 25.8 admitted, 23.2 measured at c120. Today's trunk is channel-bound. |
 | Trunks (independent quotas) | ≈ **39 trunks** of 40 channels, or ≈ **33** with at least 53 channels each (start-bound) |
-| Pods and scheduler | Not the bottleneck: 1,560 async calls over 20 tasks. Today's tick × batch × replicas caps claims at 400/min, so watermark and batch must scale per trunk (watermark about 2× channels). |
 | Database | About 4 transactions per dial ≈ 50/s, plus admission polls. Each trunk's `FOR UPDATE` row sees about 0.4 starts/s, so contention is low. Replace polling with one admission loop per trunk. |
 
-**2× throughput for one lender.** A lender today gets about 1,050 dials/h. Twice that is 35 starts/min, above the 30/min one trunk allows at any channel count. More channels on one trunk give at most +25–32% (measured fixed c120: 1,269–1,496/h with zero harm, if the vendor licenses the channels). More pods give 0%. **2× needs a second vendor quota**, a second trunk or a higher account limit, with admission spread across both. As built the channel count is per lender, so that also needs a trunk column.
+**What breaks first, in order.** (1) The vendor quota: one trunk allows 30 starts/min, so 758/min needs about 39 trunks and admission across them. (2) Claiming: tick × batch × replicas caps claims at 400/min, below 758, so watermark and batch must scale per trunk (about 2× channels). Pods are not the limit: 1,560 async calls fit in 20 tasks. (3) Admission assumes one trunk per lender: channel and start counts need a trunk column. (4) Fairness: one FIFO lets a big lender starve the rest near 19:00. (5) Policy is global config, but windows, caps and PTP cool-off differ per lender.
 
-**Placement and isolation.** **Postgres (RDS, ap-south-1)** is the system of record: borrowers, claims, the attempt ledger, `review` rows, per-trunk `dial_starts`, per-lender policy. Every query is scoped by `lender_id` (done here); row-level security covers export and API paths. **SQS** carries wake-ups only. **S3** (Object Lock, per-lender KMS keys) holds CDR exports and redacted audit extracts. **Lenders are shuffle-sharded onto 2 of N trunks**, so a trunk throttled by one lender's lists never takes all of another lender's capacity.
+**2× throughput for one lender.** A lender today gets about 1,050 dials/h. Twice that is 35 starts/min, above the 30/min one trunk allows at any channel count. More channels on one trunk give at most +25–32% (measured fixed c120: 1,269–1,496/h with zero harm, if the vendor licenses the channels). More pods give 0%. **2× needs a second vendor quota**, a second trunk or a higher account limit, with admission spread across both (item 3 above).
+
+**Placement and isolation.** **Postgres (RDS, ap-south-1)** is the system of record: borrowers, claims, the attempt ledger, `review` rows, per-trunk `dial_starts`, per-lender policy. Every query is scoped by `lender_id` (done here); row-level security covers export and API paths. **SQS** carries wake-ups only. **S3** (Object Lock, per-lender KMS keys) holds CDR exports and redacted audit extracts. **Lenders are shuffle-sharded onto 2 of N trunks**, so a trunk throttled by one lender's lists never takes all of another lender's capacity. Builders' Library fairness assumes capacity can be added; trunks are contracted, so each lender gets a reserved share with borrowable slack.
 
 **Where published systems fall short for outbound collections, and what we build instead**
 
 | System or paper | What it gives | Gap for this problem | What we implement |
 |---|---|---|---|
 | Amazon SQS fair queues (Jul 2025) | Reorders delivery to cut noisy-neighbour dwell time per message group | Not deadline-aware (19:00 cutoff) or weighted by contract. Blind to the trunk quota and to eligibility changing while a message waits. | Admission in Postgres: weighted deficit round-robin across lenders per trunk, earliest cutoff first, eligibility re-checked at start. SQS stays a notifier. |
-| Durable execution (Stonebraker et al., CIDR 2026; Temporal, AWS durable functions) | Once-and-only-once for steps inside the system | An external side effect needs idempotency, a status query or a human. A database transaction cannot unring a phone. | An intent ledger: the attempt commits before the dial (`begin_dial`). A lost result is held in `review` and never redialed blindly; CDR reconciliation settles it. Ask the vendor for a client-reference idempotency key. |
+| Durable execution (Stonebraker et al., CIDR 2026; Temporal, AWS durable functions) | Once-and-only-once for steps inside the system | An external side effect needs idempotency, a status query or a human. A database transaction cannot unring a phone. | Intent ledger: the attempt commits before the dial (`begin_dial`); a lost result waits in `review`, never redialed blindly, until CDRs settle it. Ask the vendor for an idempotency key. |
 | Overload control: Atropos (SOSP 2025), Rajomon (NSDI 2025) | Cancels culprit requests (Atropos) or prices tokens across a service graph (Rajomon) | Cancelling after admission here means hanging up on a borrower. The vendor quota is contractual and rolling, not a latency signal. | Admit before the irreversible step. Per-lender token budgets across trunks, as in Rajomon, under hard contract caps. Never shed load by dropping live calls. |
 | Fencing tokens (Kleppmann 2016) | Safety needs the protected resource to check the token | The vendor does not check ours. A worker paused between commit and HTTP send can dial late. | Fence at the last point we control. Add a pre-send deadline check, an alarm on admission-to-CDR skew (well under the 60 s margin), and ask for vendor-side rejection of stale references. |
-| Builders' Library fairness and shuffle sharding (AWS) | Tenant isolation, assuming capacity can be added | Trunks are contracted and cannot be added in minutes. | Per-lender reservations with borrowable slack, so a noisy lender loses at most its own share. |
 
-**DR without double dialing.** Run active-passive: Mumbai primary, Hyderabad restored from the replicated backups. RPO is minutes and RTO under 1 h, both to be measured in the drill. Never run two regions active: they cannot share the fence. Cut-over: (1) disable the Mumbai trunk credentials at the vendor; (2) bump a region epoch in the database; (3) treat every attempt with an unknown outcome in the gap as placed (`review`) until CDRs settle it.
+**DR without double dialing.** Run active-passive: Mumbai primary, Hyderabad restored from the replicated backups. RPO minutes, RTO under 1 h, both to be measured in a drill. Never run two regions active: they cannot share the fence. Cut-over: (1) disable the Mumbai trunk credentials at the vendor; (2) bump a region epoch in the database; (3) treat every attempt with an unknown outcome in the gap as placed (`review`) until CDRs settle it.
 
 | Horizon | Plan |
 |---|---|
@@ -169,13 +169,13 @@ NAT (with its public IPs) and RDS are 86% of today's bill. A 43× increase in vo
 **Reopen INC-2411 if** a CDR harm count is above 0; 429s exceed 0.5% of a day's starts; the stall alarm fires twice in a week; unknown outcomes exceed 2% of starts; a `review` row is unsettled after 24 h; the daily log scan finds a phone number or `LogRedactions` > 0; p99 admission-to-CDR skew exceeds 30 s; or a planned scale-in or deploy cuts a borrower call.
 
 **Sources** (public, read 28 Nov 2026). No paper benchmark is a VOIZ measurement.
-Stonebraker et al., [Consistency and Correctness in Data-Oriented Workflow Systems](https://vldb.org/cidrdb/papers/2026/p9-stonebraker.pdf), CIDR 2026, §6.1 ·
-[Atropos: Mitigating Application Resource Overload with Targeted Task Cancellation](https://homes.cs.washington.edu/~baris/public/targeted-task-cancellation.pdf), SOSP 2025 ·
+Stonebraker et al., [CIDR 2026](https://vldb.org/cidrdb/papers/2026/p9-stonebraker.pdf), §6.1 ·
+[Atropos](https://homes.cs.washington.edu/~baris/public/targeted-task-cancellation.pdf), SOSP 2025 ·
 Xing et al., [Rajomon](https://www.usenix.org/conference/nsdi25/presentation/xing), NSDI 2025 ·
 [Amazon SQS fair queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fair-queues.html) ·
-Amazon Builders' Library, [Fairness in multi-tenant systems](https://aws.amazon.com/builders-library/fairness-in-multi-tenant-systems/) and [Making retries safe with idempotent APIs](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/) ·
-Kleppmann, [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html), 2016 ·
-[Google SRE, Handling Overload](https://sre.google/sre-book/handling-overload/) ·
+Builders' Library, [fairness](https://aws.amazon.com/builders-library/fairness-in-multi-tenant-systems/) and [idempotent retries](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/) ·
+Kleppmann, [distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html), 2016 ·
+[Google SRE, overload](https://sre.google/sre-book/handling-overload/) ·
 AWS docs (ECS scale-in protection, Fargate `stopTimeout`, SQS visibility, CloudWatch metric math) ·
-[RBI recovery-agent circular, 12 Aug 2022](https://www.rbi.org.in/scripts/FS_Notification.aspx?Id=12378) ·
+[RBI circular, 12 Aug 2022](https://www.rbi.org.in/scripts/FS_Notification.aspx?Id=12378) ·
 [DPDP Rules 2025 (PIB)](https://static.pib.gov.in/WriteReadData/specificdocs/documents/2025/nov/doc20251117695301.pdf).
