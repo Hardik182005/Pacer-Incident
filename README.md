@@ -61,7 +61,9 @@ Check with `sha256sum pacer/telephony.py sim/report.py` (Linux, WSL, Git Bash) o
 ## Prerequisites
 
 - Python 3.11 or newer. Tested with 3.13.2 on Windows 11. The service uses only the
-  standard library; tests need pytest.
+  standard library; tests need pytest. On Windows, `requirements.txt` also installs `tzdata`,
+  because Windows has no time-zone database and `ZoneInfo("Asia/Kolkata")` fails without it.
+  A fresh clone found this; the original snapshot had the same gap.
 - Optional: Terraform 1.6+ for the static infra checks (validated with 1.15.8 and AWS
   provider 6.74.0); `markdown`, `pypdf` and Chrome or Edge for the report page check.
 - No AWS account, Docker daemon, network or real telephony is needed, and nothing here

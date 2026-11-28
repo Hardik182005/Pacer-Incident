@@ -1,2 +1,6 @@
 # stdlib only for the service; pytest for tests
 pytest>=8
+# zoneinfo needs the IANA time-zone database. Windows has none, so ZoneInfo("Asia/Kolkata")
+# fails in a clean venv. tzdata is that database as a pure-data package from the Python core
+# team. Linux and the python:3.13-slim image already ship it as an OS package.
+tzdata>=2024.1; sys_platform == "win32"
