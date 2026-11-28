@@ -78,6 +78,9 @@ async def main(args) -> dict:
     tasks = [asyncio.create_task(s.run(stop)) for s in schedulers]
     tasks += [asyncio.create_task(dispatcher.worker(i, stop)) for i in range(cfg.workers)]
     tasks.append(asyncio.create_task(sampler()))
+    timeline = []
+    if args.timeline:  # additive instrumentation; off by default
+        tasks.append(asyncio.create_task(_timeline_sampler(store, tel, clock, cfg, stop, timeline)))
 
     while clock.now() < end:
         await asyncio.sleep(0.25)
@@ -87,7 +90,63 @@ async def main(args) -> dict:
     await asyncio.gather(*tasks, return_exceptions=True)
 
     report = build_report(store, tel, samples, cfg, args.log)
+    if args.timeline:
+        _write_timeline(args.timeline, timeline, tel, cfg, start, end)
     return report
+
+
+# ---- optional timeline for the alarm replay (sim/alarm_replay.py) -------------
+# Aggregate counts only: no borrower ids, names or phone numbers are written.
+BUCKET_S = 300
+
+
+async def _timeline_sampler(store, tel, clock, cfg, stop, out):
+    """Every sim-minute: due backlog and rows in progress (store), vendor 429s (vendor counter)."""
+    while not stop.is_set():
+        now = clock.now()
+        due = store.db.execute(
+            "SELECT count(*) FROM borrowers WHERE status = 'pending' AND next_attempt_at <= ? AND attempts < ?",
+            (now.isoformat(), cfg.max_attempts_per_day)).fetchone()[0]
+        in_progress = store.db.execute("SELECT count(*) FROM borrowers WHERE status = 'in_progress'").fetchone()[0]
+        out.append({"t": now.isoformat(), "due_backlog": due, "in_progress": in_progress,
+                    "vendor_429_total": tel.rate_limited})
+        await clock.sleep(60)
+
+
+def _write_timeline(path, samples, tel, cfg, start, end):
+    """Per 5-minute bucket: CDR starts and the CDR-side harm events, plus the sampled gauges."""
+    from datetime import time as dtime
+    n = int((end - start).total_seconds() // BUCKET_S) + 1
+    rows = [{"bucket_start": (start + timedelta(seconds=i * BUCKET_S)).isoformat(), "dials": 0, "hung": 0,
+             "outside_window": 0, "after_ptp": 0, "dup_10min": 0, "over_cap": 0} for i in range(n)]
+
+    def idx(t):
+        return min(max(int((t - start).total_seconds() // BUCKET_S), 0), n - 1)
+
+    by_b = {}
+    for c in sorted(tel.cdrs, key=lambda c: c.started_at):
+        r = rows[idx(c.started_at)]
+        r["dials"] += 1
+        r["hung"] += c.outcome == "hung"
+        local = c.started_at.astimezone(IST).time().replace(tzinfo=None)
+        r["outside_window"] += not (dtime(8, 0) <= local < dtime(19, 0))
+        prev = by_b.setdefault(c.borrower_id, [])
+        r["after_ptp"] += any(p.outcome == "ptp" for p in prev)
+        r["dup_10min"] += bool(prev) and (c.started_at - prev[-1].started_at).total_seconds() < 600
+        r["over_cap"] += len(prev) >= cfg.max_attempts_per_day
+        prev.append(c)
+    for r in rows:
+        r.update(vendor_429=0, due_backlog=0, in_progress=0)
+    prev = None
+    for s in samples:          # gauges: maximum of the 1-minute samples in the bucket (CloudWatch "Maximum")
+        i = idx(datetime.fromisoformat(s["t"]))
+        rows[i]["due_backlog"] = max(rows[i]["due_backlog"], s["due_backlog"])
+        rows[i]["in_progress"] = max(rows[i]["in_progress"], s["in_progress"])
+        if prev is not None:   # 429s between two samples belong to the earlier sample's bucket
+            rows[prev[0]]["vendor_429"] += s["vendor_429_total"] - prev[1]
+        prev = (i, s["vendor_429_total"])
+    with open(path, "w") as f:
+        json.dump({"bucket_s": BUCKET_S, "max_concurrency": cfg.max_concurrency, "rows": rows}, f, indent=1)
 
 
 def cli():
@@ -101,6 +160,8 @@ def cli():
     p.add_argument("--speed", type=float, default=1200.0)
     p.add_argument("--log", default="logs/pacer.log")
     p.add_argument("--json", default="", help="write report JSON to this path")
+    p.add_argument("--timeline", default="",
+                   help="optional: write 5-minute aggregate counters to this path (for sim/alarm_replay.py)")
     args = p.parse_args()
     report = asyncio.run(main(args))
     print_report(report)

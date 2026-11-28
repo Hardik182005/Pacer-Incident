@@ -528,12 +528,15 @@ resource "aws_ecs_service" "pacer" {
 }
 
 # ---------------------------------------------------------------- alarms
-# 1. Pacer stalled: the window is open, borrowers are due, and nothing starts.
-#    This is what INC-2411 looked like for most of the day. Missing data pages
-#    too, because a dead service emits nothing.
+# 1. Pacer stalled or starved of channels: the window is open, at least one
+#    trunk's worth of borrowers is due, and starts fall below a quarter of the
+#    slowest healthy rate (C channels / 600 s max call = C/2 starts per 5 min).
+#    INC-2411 leaked channels gradually, so "zero dials" would not have paged.
+#    Missing data pages too, because a dead service emits nothing.
+#    Replayed in sim/alarm_replay.py (REPORT.md, alarms).
 resource "aws_cloudwatch_metric_alarm" "pacer_stalled" {
   alarm_name          = "${local.name}-stalled"
-  alarm_description   = "Calling window open, due backlog > 0, zero dial starts for 15 minutes."
+  alarm_description   = "Window open, due backlog >= channels, fewer than channels/4 starts per 5 min, 3 of 3 periods."
   comparison_operator = "GreaterThanOrEqualToThreshold"
   threshold           = 1
   evaluation_periods  = 3
@@ -544,7 +547,7 @@ resource "aws_cloudwatch_metric_alarm" "pacer_stalled" {
 
   metric_query {
     id          = "stalled"
-    expression  = "IF(window > 0 AND backlog > 0 AND dials == 0, 1, 0)"
+    expression  = "IF(window > 0 AND backlog >= ${var.max_concurrency} AND dials < ${floor(var.max_concurrency / 4)}, 1, 0)"
     label       = "Stalled"
     return_data = true
   }
