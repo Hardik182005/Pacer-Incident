@@ -2,10 +2,13 @@
 
     python docs/evidence/summarize.py
 
-original/*.json: sim/report.py output for the organizer snapshot (commit 12deaac code).
-fixed/*.json:    the same command and flags on commit 1be11e9 (pacer/ unchanged since).
-Both sets were run on the same Windows host, Python 3.13.2, 2026-11-28 ~12:30 IST.
-Flags per scenario are listed in SCENARIOS. The JSON files hold aggregates only.
+original/*.json: sim/report.py output for the organizer snapshot (commit 12deaac code),
+                 run 2026-11-28 ~12:30 IST.
+fixed/*.json:    the same command and flags on commit cc186fe, run one after another on an
+                 otherwise idle host, 2026-11-28 13:10-13:14 IST.
+Same Windows host and Python 3.13.2 for both sets. Flags per scenario are in SCENARIOS.
+The JSON files hold aggregates only. replay/*_timeline.json are 5-minute aggregates from
+the additive --timeline flag, read by sim/alarm_replay.py.
 """
 import json
 from pathlib import Path
