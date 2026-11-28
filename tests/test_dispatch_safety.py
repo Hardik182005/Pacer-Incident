@@ -71,8 +71,11 @@ def test_hung_call_times_out_frees_slot_and_does_not_stick_in_progress():
 
 def test_vendor_rate_limit_does_not_burn_attempts_or_hot_loop():
     # 60 workers, 200 due borrowers: demand far above 30 starts/min at the start of the day.
+    # The pacer admits 28 starts per 65 s, so the vendor sees > 30 per 60 s only if
+    # admission-to-vendor lag exceeds 5 sim-s. At speed 300 that is 17 ms of event-loop
+    # lag, and this test failed once in ~11 full-suite runs; at 120 it is 42 ms.
     async def go():
-        m = Mini(at(10, 0), n=200, concurrency=60, replicas=1, speed=300.0)
+        m = Mini(at(10, 0), n=200, concurrency=60, replicas=1, speed=120.0)
         return await m.run_until(at(10, 5))
     r = run(go())
     assert r["attempts_burned_without_dial"] == 0
