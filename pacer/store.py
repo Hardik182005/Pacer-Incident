@@ -150,6 +150,12 @@ class Store:
     def counts(self) -> dict:
         return {r[0]: r[1] for r in self.db.execute("SELECT status, count(*) FROM borrowers GROUP BY status")}
 
+    async def due_backlog(self, now: datetime) -> int:
+        """Pending rows already due (the stall alarm compares this with dials started)."""
+        await self._rt()
+        return self.db.execute("SELECT count(*) FROM borrowers WHERE status = 'pending' AND next_attempt_at <= ?",
+                               (_ts(now),)).fetchone()[0]
+
     # ---- scheduler: atomic claim ----------------------------------------
     async def claim_due(self, now: datetime, cfg) -> List[Tuple[int, int]]:
         """Claim due rows for the queue. Returns [(borrower_id, claim_seq)].
@@ -265,6 +271,15 @@ class Store:
             " WHERE id = ? AND claim_seq = ? AND status = 'in_progress'",
             (_ts(retry_at), d.borrower_id, d.claim_seq),
         )
+        self.db.commit()
+        return cur.rowcount == 1
+
+    async def release_queued(self, borrower_id: int, claim_seq: int) -> bool:
+        """Hand back a claim that was never started (graceful shutdown). No attempt was spent."""
+        await self._rt()
+        cur = self.db.execute(
+            "UPDATE borrowers SET status = 'pending', lease_until = NULL, claim_seq = claim_seq + 1"
+            " WHERE id = ? AND claim_seq = ? AND status = 'queued'", (borrower_id, claim_seq))
         self.db.commit()
         return cur.rowcount == 1
 

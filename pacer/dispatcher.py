@@ -37,6 +37,7 @@ class Dispatcher:
         self.cfg = cfg
         self.metrics: Counter = Counter()
         self.active_calls = 0
+        self.draining = False          # set on SIGTERM: hand back unstarted claims, start nothing new
         self._rng = random.Random()
 
     async def handle(self, item: QueueItem) -> None:
@@ -53,6 +54,9 @@ class Dispatcher:
 
     async def _admit(self, item: QueueItem) -> DialDecision:
         while True:
+            if self.draining:
+                await self.store.release_queued(item.borrower_id, item.claim_seq)
+                return DialDecision("released", item.borrower_id, item.claim_seq)
             d = await self.store.begin_dial(item.borrower_id, item.claim_seq, self.clock.now(), self.cfg)
             if d.kind != "wait":
                 return d

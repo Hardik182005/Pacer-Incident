@@ -7,6 +7,7 @@ the number of queued rows in the store, not by a per-process qsize() read.
 """
 import asyncio
 import logging
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -32,16 +33,20 @@ class Scheduler:
         self.queue = queue
         self.clock = clock
         self.cfg = cfg
+        self.metrics: Counter = Counter()
 
     async def tick(self) -> int:
         now = self.clock.now()
         reaped = await self.store.reap_expired(now, self.cfg)
+        self.metrics["reaped_queued"] += reaped["queued"]
+        self.metrics["reaped_in_progress"] += reaped["in_progress"]
         if reaped["queued"] or reaped["in_progress"]:
             log.warning("%s reaped expired leases queued=%d in_progress=%d",
                         self.name, reaped["queued"], reaped["in_progress"])
         if not may_start_call(now, self.cfg):
             return 0
         claimed = await self.store.claim_due(now, self.cfg)
+        self.metrics["claimed"] += len(claimed)
         for borrower_id, seq in claimed:
             await self.queue.put(QueueItem(borrower_id, now, seq))
         if claimed:
