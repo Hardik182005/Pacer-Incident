@@ -53,6 +53,7 @@ Agreement between two models was never enough on its own."
 | ~14:05 | Working prompts 3 and 4 run as independent critiques (P5) | §3 |
 | 14:16–14:35 | Critique findings checked and fixed: lender-scoped channel count, stall alarm on expected starts, harm alarm breaching on missing data, capacity and deploy corrections | Commit after `9639a9d` |
 | 14:35–14:55 | Fresh clone from GitHub in a new venv failed on import (no time-zone data on Windows); `tzdata` added with a written reason. Brief checked line by line against REPORT.md; four gaps filled | `1cc4b46`, `f72711b` and the next commit |
+| 14:55–15:00 | Every `REPORT.md` reference in code and Terraform grepped; two docstrings named report sections that no longer exist and were fixed. A second fresh clone from GitHub, at `0c4c1d0`, passed all 49 tests in a new venv | `0c4c1d0` |
 
 ## 3. Five pivotal prompts
 
@@ -234,6 +235,7 @@ in commit messages or the session.
 | M20 | Subagent: "no alarm fired all day" on the workers-10 day | Claude Code's own rerun of the old rule | It paged once, at 12:20. The finding stood, the detail did not. |
 | M21 | "Reproduce every number with the README": true only on a machine that already had `tzdata`. A clean Windows venv could not import `pacer.clock` | Fresh clone in a new venv, as TESTING_PROMPT requires | `tzdata` for Windows only, justified in `requirements.txt`; the original had the same gap. The rerun placed 10,478 dials under CPU load (within the ±10% the README states), zero harm |
 | M22 | REPORT.md called complete after keyword checks. A line-by-line read of the brief found four asks only half met: the SQS message during a 10-minute call (the brief's own example), an autoscaling *signal*, the 18:58→19:04 assumption and who confirms it, and Part D's "what breaks, in priority order" | Claude Code reading the brief against the report, sentence by sentence | All four written, with anchors checked (`dispatcher.py:28`, `:31`; orig `main.tf:25-26`) and the SQS consumer marked as a hypothesis. Still 6 pages |
+| M23 | Docstrings cited report sections by name ("Compliance assumptions", "Part C.6"). The report was restructured later and those names vanished, leaving two pointers to nothing | Claude Code grepping every `REPORT.md` reference in the code before hand-in | Both now cite sections that exist (`compliance.py:3`, `cost_model.py:1`). Lesson: a cross-reference is a claim too, and it goes stale when its target moves |
 
 ## 7. The candidate's own contributions, kept apart from agent checks
 
