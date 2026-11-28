@@ -536,11 +536,11 @@ resource "aws_ecs_service" "pacer" {
 #    Replayed in sim/alarm_replay.py (REPORT.md, alarms).
 resource "aws_cloudwatch_metric_alarm" "pacer_stalled" {
   alarm_name          = "${local.name}-stalled"
-  alarm_description   = "Window open, due backlog >= channels, fewer than channels/4 starts per 5 min, 3 of 3 periods."
+  alarm_description   = "Window open, due backlog >= channels, fewer than channels/4 starts per 5 min, 2 of 2 periods (pages 10 min after onset)."
   comparison_operator = "GreaterThanOrEqualToThreshold"
   threshold           = 1
-  evaluation_periods  = 3
-  datapoints_to_alarm = 3
+  evaluation_periods  = 2
+  datapoints_to_alarm = 2
   treat_missing_data  = "breaching"
   alarm_actions       = [var.alarm_topic_arn]
   ok_actions          = [var.alarm_topic_arn]

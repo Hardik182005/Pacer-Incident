@@ -37,7 +37,7 @@ def evaluate(doc: dict) -> dict:
     def page_at(i):
         return None if i is None else (datetime.fromisoformat(rows[i]["bucket_start"]) + step).strftime("%H:%M")
 
-    stall = first(lambda i: i >= 2 and all(rows[j]["stall_breach"] for j in (i - 2, i - 1, i)))
+    stall = first(lambda i: i >= 1 and rows[i - 1]["stall_breach"] and rows[i]["stall_breach"])   # 2 of 2
     harm = first(lambda i: rows[i]["harm"] > 0)
     v429 = first(lambda i: i >= 2 and sum(rows[j]["vendor_429"] > 5 for j in (i - 2, i - 1, i)) >= 2)
     unknown = first(lambda i: i % 3 == 2 and sum(rows[j]["hung"] for j in (i - 2, i - 1, i)) > 20)
@@ -46,6 +46,7 @@ def evaluate(doc: dict) -> dict:
     return {
         "stalled_first_page": page_at(stall),
         "stalled_breach_buckets": sum(r["stall_breach"] for r in rows),
+        "stall_onset": next((r["bucket_start"][11:16] for r in rows if r["stall_breach"]), None),
         "cdr_harm_first_page": page_at(harm),
         "cdr_harm_buckets": sum(r["harm"] > 0 for r in rows),
         "first_out_of_window_page": page_at(evening),
