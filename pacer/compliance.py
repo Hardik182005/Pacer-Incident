@@ -1,6 +1,6 @@
 """Compliance rules for outbound collections calls.
 
-Policy implemented here (see REPORT.md, "Compliance assumptions"):
+Policy implemented here (see REPORT.md section 5, "Assumed until confirmed"):
   * A call may only *start* inside [window_start, window_end) in IST.
     19:00:00 is outside. Minutes and seconds count, not just the hour.
   * New starts stop `start_cutoff_margin_s` before window_end so that the

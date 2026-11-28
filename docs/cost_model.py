@@ -1,4 +1,4 @@
-"""Monthly AWS cost model for the pacer stack (REPORT.md, Part C.6).
+"""Monthly AWS cost model for the pacer stack (REPORT.md section 4, "Cost").
 
     python docs/cost_model.py
 
