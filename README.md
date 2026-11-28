@@ -1,5 +1,7 @@
 # VOIZ Pacer: INC-2411 fix
 
+**Walkthrough video (5:37):** https://youtu.be/6EFtE1num34
+
 The pacer decides **who gets called, when, and how fast** in an outbound collections
 campaign run by an AI voice agent. It sits between the borrower book (database) and the
 telephony vendor (SIP trunk).
