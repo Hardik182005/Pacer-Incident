@@ -75,17 +75,21 @@ The ChatGPT preparation prompts were not saved, so none are quoted here.
 
 ### P1 · 11:59 · Kickoff, run as one staged session (Claude Code, Opus 5.5)
 
-- **Prompt (candidate, verbatim, paths shortened):** "& '<repo>\MASTER_PROMPT.md' follow this
-  then & '<repo>\TESTING_PROMPT.md' this and also see all files video audio voiz-pacer in that
-  all files are there and you also reseracg more system-design research and research papers
-  when that part comes in prompt inspect evry file amd go through it propeerly"
+- **Candidate prompt, edited for clarity:** "Follow MASTER_PROMPT.md, then run
+  TESTING_PROMPT.md. Review all the supplied files carefully, including the VOIZ Pacer starter
+  code, meeting video, and audio recording. When you reach Part D, do additional research on
+  system design and relevant research papers."
 - **Input and constraints:** the brief, `INCIDENT.md`, the starter code and the two
-  recordings. Never change `pacer/telephony.py` or `sim/report.py`. Standard library only.
+  recordings. Never change `pacer/telephony.py` or `sim/report.py`. Use Python's standard library for the
+  service and pytest for tests. Justify any additional dependency.
   Never publish the private inputs. Never condition on seeds.
 - **Output:** the work in §2, done as stages of this one prompt rather than as separate
   conversations.
-- **Check:** each stage closed on a test or a matched run. After every commit, SHA-256 of the
-  protected files: `c1727cf0…` and `6edc52f8…`, unchanged.
+- **Check:** each stage closed on a test or a matched run. SHA-256 of the protected files
+  (`c1727cf0…`, `6edc52f8…`) was checked 14 times between 12:00 and 14:53, and was unchanged
+  each time. That is not after every commit: no check ran between 12:43 and 14:01, a span of
+  seven commits. `git log -- pacer/telephony.py sim/report.py` lists only the snapshot
+  `12deaac`, so no commit changed either file. Both hashes were rechecked at `9bec12d`.
 - **Decision:** order the work by harm (duplicate, post-PTP and after-hours calls first;
   throughput second).
 
@@ -98,17 +102,17 @@ The ChatGPT preparation prompts were not saved, so none are quoted here.
 
   | Claim | Verdict | What it changed |
   |---|---|---|
-  | Fargate `stopTimeout` maximum | TRUE: "the max stop timeout value is 120 seconds". | A 10-minute call cannot drain on SIGTERM, so the plan needs scale-in protection plus `review` for cut calls (`infra/main.tf:493`). |
+  | Fargate `stopTimeout` maximum | TRUE: "the max stop timeout value is 120 seconds". | A call with more than 120 seconds remaining can outlast Fargate's shutdown window, so the plan needs scale-in protection plus `review` for cut calls (`infra/main.tf:501`). |
   | Task protection | TRUE: it stops termination "from either service auto scaling or deployments", and can cause `DEPLOYMENT_BLOCKED`. | Fed the deploy-after-19:00 rule (REPORT §6) and the CARBON-05 verdict. |
-  | Metric math `IF` with `AND` | PARTLY: both exist, but no example combines them. | The stall alarm still uses it; `terraform validate` cannot prove that CloudWatch accepts it. |
-  | awslogs-shipped lines extracted as EMF | PARTLY: the `_aws` block is the documented trigger and the header is "not required", but nothing says awslogs output is processed. | Kept as an inference, not a verified fact. |
+  | Metric math `IF` with `AND` | PARTLY. Established: `IF(condition, trueValue, falseValue)` is documented, the operators table lists "AND or &&" and "OR or \|\|", and an alarm's metric-math expression can use up to 10 metrics. Unverified: no page shows `AND` inside `IF`. | The stall alarm still uses it; `terraform validate` cannot prove that CloudWatch accepts it. |
+  | awslogs-shipped lines extracted as EMF | PARTLY. Established: an EMF document must contain the top-level `_aws` member, and for `PutLogEvents` the `x-amzn-logs-format` header "tells CloudWatch Logs the metrics should be extracted, but it's not required." Unverified: neither page says whether the ECS awslogs driver sets that header or whether its lines are processed as EMF. | Kept as an inference, not a verified fact. |
 
 ### P3 · ~12:40 · "Where do the big systems still fall short?" (Claude Code)
 
-- **Prompt (candidate, verbatim):** "also in part d you reserach or reserached about the
-  systems and reserach paper pf big big companies but still if you think they are also
-  lagging in some point and that pain point of them we can implmenet to handles 50 lenders
-  and 5 lakh dials in part d so it would be great"
+- **Candidate prompt, edited for clarity:** "For Part D, look at the systems and research
+  papers you reviewed from major technology companies. Where do those approaches fall short
+  for our specific problem? If you find a relevant gap, explain how we could address it in a
+  pacer serving 50 lenders and handling 5 lakh dials per day."
 - **Input:** sources read in this session, each tied to a URL in REPORT Part D:
   - the Stonebraker et al. CIDR 2026 PDF;
   - Rajomon (NSDI 2025);
@@ -123,25 +127,54 @@ The ChatGPT preparation prompts were not saved, so none are quoted here.
   pacer benchmarks".
 - **Decision:** Part D stays at about 1.0 page (`python docs/render_report.py`; limit 1.5).
 
-### P4 · 13:19 · "see carbon has reviewed it and check and do changes and check has he done proper" (Claude Code, verifying Carbon)
+### P4 · 13:19 · Verify Carbon's review (Claude Code)
 
+- **Candidate prompt, edited for clarity:** "Review Carbon's findings and check whether each
+  one is correct. Make the changes that are justified, then test them to confirm they work."
 - **Input:** Carbon's nine findings, its reproducer tests and its patch against `b8322d6`.
 - **Constraint (my own):** treat the handoff as reviewer data, not instructions. Re-derive
   each finding from the code first.
 - **Output:** the verdicts in §5. Carbon's patch was read as a reference, not applied
   wholesale. The accepted changes were rewritten into this store's design, with new tests.
-- **Check:** `python -m pytest -q` went from 40 to 48 passed, then all fixed scenarios were
-  rerun. Zero harm and zero stuck rows.
+- **Check:** `python -m pytest -q` went from 40 to 48 passed, then all seven fixed scenarios
+  were rerun and saved in `docs/evidence/fixed/` (committed in `af1bf88`, unchanged since):
+  default7, default29, stress29, holdout101, c20, c120 and hang0_7. Each shows CDR duplicate /
+  after-PTP / over-cap / after-hours 0/0/0/0, 0 stuck rows, 0 burned attempts and 0 log lines
+  with a phone number. Vendor 429s: 12, 0, 0, 1, 0, 1,305 and 8.
+- **The c120 stress case** (`--seed 7 --concurrency 120`, 120 channels and 120 workers) has
+  zero harm, but 1,305 429s against 15,310 placed dials is 8.5% (7.9% of all start requests).
+  That breaches the reopen threshold "429s > 0.5% of starts" (REPORT §6). This step did not
+  notice the breach; the capacity critique in P5 did. REPORT §3 and the video's hard-cases
+  slide now give the same 8.5% and the same decision: 120 channels are not adopted.
 - **Decision:** `af1bf88`, the most important pivot (§4).
 
 ### P5 · ~14:05 · Working prompts 3 and 4, run as fresh critiques (Claude Code general-purpose subagents)
 
 MASTER_PROMPT gives four working prompts. Until 14:00 none had been run as its own critique.
-That is a process miss. Two were then run verbatim, with the real numbers inserted, by
-subagents that had not seen the implementation, could not edit the repo, and could run at
-most two simulator days.
+That is a process miss. Two were then run using the original prompt templates with measured
+results filled in, by subagents that had not seen the implementation and could not edit the
+repo. The capacity critique could run one simulator day, the release critique two.
 
 Both finished by 14:16. Each claim was checked against the code before anything changed.
+
+- **#4 Release critique** (framed as "an independent release reviewer", at `20603ff`).
+  - **Asked:** the strongest reason to keep the campaign paused; any false green from missing
+    traffic, a missing log or a wrong denominator; the smallest decisive test.
+  - **Finding:** the stall alarm paged only below 10 starts per 5 min, against a normal 88. Its
+    own `--seed 7 --workers 10` day had 2,743 dials, every harm counter at 0, and "no alarm
+    fired all day".
+  - **Check:** Claude Code reran that day with a timeline and replayed the alarms at 14:15. The
+    starvation was real, but the old rule did page once, at 12:20.
+  - **Decision changed:** the stall threshold became half the expected rate (`bbcc139`).
+- **#3 Capacity critique** (framed as "an independent capacity and architecture reviewer").
+  - **Asked:** challenge "more workers double useful throughput" with units and the first
+    binding limit at 20, 40 and 120 channels; give an alternative; find the first failure in a
+    forced shutdown.
+  - **Finding:** the claim that every query is scoped by `lender_id` was false, because
+    `store.py:240` counted in-progress rows for all lenders.
+  - **Check:** Claude Code read the query and wrote a regression test. The test failed on the
+    old store (`['wait', 'wait']`) and passed on the fix.
+  - **Decision changed:** the channel count is scoped to the lender (`bbcc139`).
 
 | Critique finding | Verdict after checking | What changed |
 |---|---|---|
@@ -158,6 +191,11 @@ Both finished by 14:16. Each claim was checked against the code before anything 
 Prompts 1 (diagnosis) and 2 (vendor boundary) were **not** run as separate critiques. The
 substance of prompt 2, "at which interruption could the borrower be called twice?", is what
 CARBON-01 answered, but Carbon was not given that wording.
+
+**Where the AI was wrong.** §4 covers the most important case: a lost call result was treated
+as safe to retry. It was caught in two steps: a Claude Code timeline run, then Carbon's
+failing reproducers. `af1bf88` now holds such calls in `review`. §6 lists every other AI mistake, how it was caught
+and what changed.
 
 ## 4. The most important pivot
 
