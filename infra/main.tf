@@ -566,15 +566,17 @@ resource "aws_ecs_service" "pacer" {
 #    slowest healthy rate (C channels / 600 s max call = C/2 starts per 5 min),
 #    i.e. below C/4 starts per 5 min.
 #    INC-2411 leaked channels gradually, so "zero dials" would not have paged.
+#    1 of 1 so the page lands ~5 min after the first breaching period (2 of 2
+#    paged at 10 min plus ingestion, over the 10-minute target).
 #    Missing data pages too, because a dead service emits nothing.
 #    Replayed in sim/alarm_replay.py (REPORT.md, alarms).
 resource "aws_cloudwatch_metric_alarm" "pacer_stalled" {
   alarm_name          = "${local.name}-stalled"
-  alarm_description   = "Window open, due backlog >= channels, fewer than channels/4 starts per 5 min, 2 of 2 periods (pages 10 min after onset)."
+  alarm_description   = "Window open, due backlog >= channels, fewer than channels/4 starts in a 5-minute period (pages ~5 min after onset)."
   comparison_operator = "GreaterThanOrEqualToThreshold"
   threshold           = 1
-  evaluation_periods  = 2
-  datapoints_to_alarm = 2
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
   treat_missing_data  = "breaching"
   alarm_actions       = [var.alarm_topic_arn]
   ok_actions          = [var.alarm_topic_arn]
@@ -656,31 +658,36 @@ resource "aws_cloudwatch_metric_alarm" "cdr_customer_harm" {
   }
 }
 
-# 3. Vendor 429s: admission is meant to keep these at ~0. A sustained rate means
-#    another client shares the trunk or the contract limit changed.
+# 3. Vendor 429s: admission is meant to keep these at ~0. A burst means another
+#    client shares the trunk, the contract limit changed, or admission broke.
+#    429s are refunded (no attempt spent), so this protects throughput and the
+#    vendor relationship. 50 per 5 min = a third of the 150-start quota rejected;
+#    the fixed pacer peaked at 27 in the simulator at 120 channels, the original at 270.
 resource "aws_cloudwatch_metric_alarm" "vendor_429" {
   alarm_name          = "${local.name}-vendor-429"
-  alarm_description   = "More than 5 vendor 429s per 5 minutes, in 2 of 3 periods."
+  alarm_description   = "More than 50 vendor 429s in a 5-minute period (a third of the trunk's start quota)."
   namespace           = local.metric_ns
   metric_name         = "Vendor429"
   dimensions          = local.metric_dims
   statistic           = "Sum"
   period              = 300
-  evaluation_periods  = 3
-  datapoints_to_alarm = 2
-  threshold           = 5
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  threshold           = 50
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [var.alarm_topic_arn]
 }
 
 # 4. Unknown call outcomes: dial timeouts plus reaped call leases (tasks killed
-#    mid-call). Each one is an attempt whose result we do not know.
+#    mid-call). Each one is an attempt whose result we do not know. A timeout
+#    surfaces dial_timeout_s (600 s) after the call started; this alarm pages
+#    ~5 min after the timeouts appear. The stall alarm covers channel loss.
 resource "aws_cloudwatch_metric_alarm" "unknown_outcomes" {
   alarm_name          = "${local.name}-unknown-outcomes"
-  alarm_description   = "More than 20 timed-out or reaped calls in 15 minutes (normal is ~2% of starts)."
+  alarm_description   = "More than 10 timed-out or reaped calls in a 5-minute period (normal is ~2% of starts, ~2-3)."
   comparison_operator = "GreaterThanThreshold"
-  threshold           = 20
+  threshold           = 10
   evaluation_periods  = 1
   treat_missing_data  = "notBreaching"
   alarm_actions       = [var.alarm_topic_arn]
@@ -697,7 +704,7 @@ resource "aws_cloudwatch_metric_alarm" "unknown_outcomes" {
       namespace   = local.metric_ns
       metric_name = "DialTimeouts"
       dimensions  = local.metric_dims
-      period      = 900
+      period      = 300
       stat        = "Sum"
     }
   }
@@ -707,7 +714,7 @@ resource "aws_cloudwatch_metric_alarm" "unknown_outcomes" {
       namespace   = local.metric_ns
       metric_name = "ReapedCallLeases"
       dimensions  = local.metric_dims
-      period      = 900
+      period      = 300
       stat        = "Sum"
     }
   }

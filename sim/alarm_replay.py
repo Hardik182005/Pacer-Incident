@@ -6,8 +6,14 @@
 The timeline holds 5-minute aggregates only (CDR starts and CDR-side harm,
 vendor 429s, due backlog, rows in progress). This script applies the same
 rules as the CloudWatch alarms, so the original and fixed pacer can be
-compared on the same signals. The DLQ alarm has no simulator equivalent.
-Hung CDRs stand in for DialTimeouts + ReapedCallLeases (alarm 4).
+compared on the same signals. Every rule is 1 of 1 on a 300 s period, so a
+page lands at the end of the first breaching bucket; CloudWatch adds about a
+minute of EMF ingestion and evaluation on top. The DLQ alarm has no simulator
+equivalent.
+
+Alarm 4 counts hung CDRs as DialTimeouts. A hung call only becomes a timeout
+dial_timeout_s after it started, so its count is moved forward by that much:
+the replay sees it when CloudWatch would.
 """
 import json
 import sys
@@ -16,48 +22,54 @@ from datetime import datetime, timedelta
 from pacer.compliance import may_start_call
 from pacer.config import PacerConfig
 
+VENDOR_429_PER_5MIN = 50       # infra/main.tf alarm 3: a third of the 150-start 5-minute quota rejected
+UNKNOWN_PER_5MIN = 10          # infra/main.tf alarm 4: ~9% of a 40-channel trunk's 5-minute starts
+
 
 def evaluate(doc: dict) -> dict:
     cfg = PacerConfig(max_concurrency=doc["max_concurrency"])
     step = timedelta(seconds=doc["bucket_s"])
+    lag = cfg.dial_timeout_s // doc["bucket_s"]
     rows = doc["rows"]
     c = cfg.max_concurrency
-    for r in rows:
+    for i, r in enumerate(rows):
         t = datetime.fromisoformat(r["bucket_start"])
         r["window"] = may_start_call(t, cfg) or may_start_call(t + step - timedelta(seconds=1), cfg)
         r["stall_breach"] = (r["window"] and r.get("due_backlog", 0) >= c and r["dials"] < c / 4)
         r["harm"] = r["outside_window"] + r["after_ptp"] + r["dup_10min"] + r["over_cap"]
+        r["timeouts"] = rows[i - lag]["hung"] if i >= lag else 0
 
     def first(pred):
-        for i in range(len(rows)):
-            if pred(i):
-                return i
-        return None
+        return next((i for i, r in enumerate(rows) if pred(r)), None)
 
-    def page_at(i):
-        return None if i is None else (datetime.fromisoformat(rows[i]["bucket_start"]) + step).strftime("%H:%M")
+    def hhmm(i, end=False):
+        if i is None:
+            return None
+        t = datetime.fromisoformat(rows[i]["bucket_start"])
+        return (t + step if end else t).strftime("%H:%M")
 
-    stall = first(lambda i: i >= 1 and rows[i - 1]["stall_breach"] and rows[i]["stall_breach"])   # 2 of 2
-    harm = first(lambda i: rows[i]["harm"] > 0)
-    v429 = first(lambda i: i >= 2 and sum(rows[j]["vendor_429"] > 5 for j in (i - 2, i - 1, i)) >= 2)
-    unknown = first(lambda i: i % 3 == 2 and sum(rows[j]["hung"] for j in (i - 2, i - 1, i)) > 20)
-    closed = [r for r in rows if not r["window"]]
-    evening = first(lambda i: rows[i]["outside_window"] > 0)
-    return {
-        "stalled_first_page": page_at(stall),
-        "stalled_breach_buckets": sum(r["stall_breach"] for r in rows),
-        "stall_onset": next((r["bucket_start"][11:16] for r in rows if r["stall_breach"]), None),
-        "cdr_harm_first_page": page_at(harm),
-        "cdr_harm_buckets": sum(r["harm"] > 0 for r in rows),
-        "first_out_of_window_page": page_at(evening),
-        "vendor_429_first_page": page_at(v429),
-        "unknown_outcomes_first_page": page_at(unknown),
-        "quiet_buckets": len(closed),
-        "quiet_buckets_with_backlog": sum(r.get("due_backlog", 0) > 0 for r in closed),
-        "quiet_stall_breaches": sum(r["stall_breach"] for r in closed),
-        "rows": rows,
-        "stall_index": stall,
+    rules = {
+        "1_stalled": lambda r: r["stall_breach"],
+        "2_cdr_harm": lambda r: r["harm"] > 0,
+        "3_vendor_429": lambda r: r["vendor_429"] > VENDOR_429_PER_5MIN,
+        "4_unknown_outcomes": lambda r: r["timeouts"] > UNKNOWN_PER_5MIN,
     }
+    closed = [r for r in rows if not r["window"]]
+    out = {}
+    for name, pred in rules.items():
+        i = first(pred)
+        out[name] = {"onset": hhmm(i), "page": hhmm(i, end=True),
+                     "breach_buckets": sum(bool(pred(r)) for r in rows),
+                     "closed_window_breaches": sum(bool(pred(r)) for r in closed)}
+    evening = first(lambda r: r["outside_window"] > 0)
+    out["first_out_of_window_page"] = hhmm(evening, end=True)
+    out["peak_429_per_5min"] = max(r["vendor_429"] for r in rows)
+    out["peak_timeouts_per_5min"] = max(r["timeouts"] for r in rows)
+    out["quiet_buckets"] = len(closed)
+    out["quiet_buckets_with_backlog"] = sum(r.get("due_backlog", 0) > 0 for r in closed)
+    out["rows"] = rows
+    out["stall_index"] = first(rules["1_stalled"])
+    return out
 
 
 def main(argv):
@@ -66,7 +78,7 @@ def main(argv):
     rows = res.pop("rows")
     i = res.pop("stall_index")
     for k, v in res.items():
-        print(f"{k:30s} {v}")
+        print(f"{k:28s} {v}")
     if i is not None:
         print("\nstall replay (5-minute buckets ending at the page):")
         print(f"{'bucket':>8s} {'window':>6s} {'due':>6s} {'in_prog':>7s} {'dials':>5s} {'429':>4s} {'breach':>6s}")
