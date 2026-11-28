@@ -63,6 +63,7 @@ CREATE TABLE call_attempts (
     outcome     TEXT,
     claim_seq   INTEGER
 );
+CREATE INDEX call_attempts_by_borrower ON call_attempts (borrower_id);
 CREATE TABLE dial_starts (            -- admission ledger for the vendor's rolling start limit
     trunk_id   TEXT NOT NULL,
     started_at REAL NOT NULL          -- epoch seconds (sim time)
@@ -193,6 +194,10 @@ class Store:
     async def begin_dial(self, borrower_id: int, claim_seq: int, now: datetime, cfg) -> DialDecision:
         """Final eligibility check + trunk admission + attempt reservation, atomically."""
         await self._rt()
+        # Decide on the clock at transaction time (Postgres: now()), not on the caller's earlier
+        # reading, which a stalled event loop or network can make older than the 60 s start margin.
+        # A caller's timestamp can only move the decision time forward (tests drive time that way).
+        now = max(now, self.clock.now())
         row = self.db.execute(
             "SELECT status, claim_seq, attempts, phone FROM borrowers WHERE id = ?", (borrower_id,)
         ).fetchone()
@@ -291,8 +296,24 @@ class Store:
         row = self.db.execute("SELECT status, claim_seq, attempts FROM borrowers WHERE id = ?",
                               (d.borrower_id,)).fetchone()
         if row["status"] != "in_progress" or row["claim_seq"] != d.claim_seq:
+            # Fenced out: the lease was reaped while this call was still live (stalled owner).
+            # The fence stops us overwriting newer state, but the borrower did answer: a promise
+            # to pay or a refusal must still stop further dials. Bumping claim_seq also turns any
+            # queued delivery stale. A call already live under a newer claim cannot be recalled;
+            # its own finish_dial sees this attempt's terminal outcome below.
+            if outcome in TERMINAL:
+                self.db.execute(
+                    "UPDATE borrowers SET status = 'done', last_outcome = ?, lease_until = NULL,"
+                    " claim_seq = claim_seq + 1 WHERE id = ? AND status IN ('pending', 'queued')",
+                    (outcome, d.borrower_id))
             self.db.commit()
             return False
+        if outcome not in TERMINAL:
+            prior = self.db.execute(
+                "SELECT outcome FROM call_attempts WHERE borrower_id = ? AND outcome IN (?, ?) LIMIT 1",
+                (d.borrower_id, *sorted(TERMINAL))).fetchone()
+            if prior is not None:          # a late terminal result from an earlier, reaped call
+                outcome = prior[0]
         retryable = outcome in RETRYABLE or outcome in UNKNOWN_OUTCOMES
         if outcome not in TERMINAL and retryable and row["attempts"] < cfg.max_attempts_per_day:
             self.db.execute(
